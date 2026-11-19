@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Self-test for record.py in a temp folder with a temp lock. Never touches the real records."""
+import os
+import subprocess
+import sys
+import tempfile
+import shutil
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+tmp = tempfile.mkdtemp(prefix='rec_test_', dir='/home/hermes/scratch')
+env = dict(os.environ, JOB_APPS_DATA_DIR=tmp + '/data', JOB_APPS_LOCK=tmp + '/lock')
+res = []
+
+
+def run(*a):
+    p = subprocess.run([sys.executable, os.path.join(HERE, 'record.py')] + list(a), capture_output=True, text=True, env=env)
+    return p.returncode, (p.stdout + p.stderr).strip()
+
+
+def check(name, ok, detail=''):
+    res.append(bool(ok))
+    print(('PASS ' if ok else 'FAIL ') + name + ('' if ok else ' :: ' + str(detail)))
+
+
+def lines(name):
+    try:
+        return open(tmp + '/data/' + name).read().splitlines()
+    except FileNotFoundError:
+        return []
+
+
+U = 'https://JobRight.ai/jobs/info/6ADA8D64?utm_source=1&x=2/'
+rc, out = run('write', 'pending', '--url-key', U, '--role-key', 'Rivian & VW|Software Eng. Intern|Vancouver, BC', '--reason', 'submitting')
+check('PENDING is written', rc == 0 and len(lines('attempted_jobs.txt')) == 1, out)
+a = lines('attempted_jobs.txt')[0].split(' | ')
+check('URL key is normalised (lowercase, no query, no trailing slash)', a[1] == 'https://jobright.ai/jobs/info/6ada8d64', a)
+check('role key has punctuation stripped and keeps the pipes', a[2] == 'rivian vw|software eng intern|vancouver bc', a)
+check('line has six fields', len(a) == 6, a)
+rc, out = run('write', 'PENDING', '--url-key', U, '--role-key', 'x|y|z')
+check('same status within 15 minutes is not duplicated', 'already recorded' in out and len(lines('attempted_jobs.txt')) == 1, out)
+rc, out = run('write', 'APPLIED', '--url-key', U, '--role-key', 'Rivian & VW|Software Eng. Intern|Vancouver, BC', '--company', 'Rivian', '--role', 'SWE Intern',
+              '--listing-url', 'https://jobs.ashbyhq.com/x/abc', '--reason', 'confirmation page seen', '--run-log', tmp + '/run.jsonl', '--listing', 'Rivian - SWE Intern', '--fields-fixed', 'Location,Phone')
+check('APPLIED is written to attempted_jobs.txt', rc == 0 and len(lines('attempted_jobs.txt')) == 2, out)
+ap = lines('applied_jobs.txt')
+check('APPLIED also writes one applied_jobs.txt line with the URL key', len(ap) == 1 and ap[0].split(' | ')[4] == 'https://jobright.ai/jobs/info/6ada8d64', ap)
+check('run log gets one JSON line', len(lines('../run.jsonl')) == 1 and '"status": "APPLIED"' in lines('../run.jsonl')[0], lines('../run.jsonl'))
+rc, out = run('write', 'APPLIED', '--url-key', U, '--role-key', 'a|b|c')
+check('a second APPLIED is not duplicated', len(lines('applied_jobs.txt')) == 1, out)
+rc, out = run('write', 'BLOCKED', '--url-key', 'rivianvw-embedded-summer2027-ashby', '--role-key', 'a|b|c')
+check('a made-up key is refused', rc != 0 and 'full http' in out and len(lines('attempted_jobs.txt')) == 2, out)
+rc, out = run('write', 'DONE', '--url-key', U, '--role-key', 'a|b|c')
+check('an unknown status is refused', rc != 0 and 'STATUS must be' in out, out)
+rc, out = run('write', 'FAILED', '--url-key', 'https://example.com/jobs/1', '--role-key', 'a|b|c', '--reason', 'line one\nline | two')
+last = lines('attempted_jobs.txt')[-1].split(' | ')
+check('pipes and newlines in a reason cannot break the format', len(last) == 6 and last[5] == 'line one line two', last)
+rc, out = run('has', '--url-key', U)
+check('has returns the newest status', 'APPLIED' in out, out)
+rc, out = run('has', '--url-key', 'https://example.com/never')
+check('has returns none for an unknown key', out == 'none', out)
+shutil.rmtree(tmp, ignore_errors=True)
+print('\nSUMMARY: %d passed, %d failed' % (sum(res), len(res) - sum(res)))
+sys.exit(0 if all(res) else 1)
