@@ -8,3 +8,7 @@ Tests are the *_selftest.py scripts in scripts/ (widgets_selftest.py and workday
 
 - Don't look in the secrets dir.
 - Write down every UI edge case you find (odd widgets, page structures, login or email quirks, things that broke a run) in UI_EDGE_CASES.md, using its entry format and status, in the same change that fixes it. Add a line to KNOWN_ISSUES.md only for open problems and owner decisions.
+
+# Writing prompts
+
+When writing or editing prompts (prompts/parent_prompt.md, prompts/child_rules.md, and any other text an agent will be given), describe the general case rather than listing examples. State the underlying rule, the situation it covers and the reason for it, so the agent can apply it to pages and cases it has not seen. A list of specific examples (particular sites, widgets, field labels, error messages) teaches the agent to match those items only, and it is more likely to fail on a new case. If an example helps, use one or two to illustrate the rule, mark them clearly as illustrations, and never let them stand in for the rule itself. Put site-specific quirks in UI_EDGE_CASES.md, and fix them in code where possible, instead of piling them into the prompts.
