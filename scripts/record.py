@@ -4,6 +4,7 @@
   record.py write STATUS --url-key URL --role-key KEY [--attempts N] [--reason TEXT]
                   [--company C --role R --listing-url URL]      (for APPLIED: also adds the applied_jobs.txt line)
                   [--run-log FILE --listing TEXT --fields-fixed a,b]   (also adds one JSON line to that run log)
+                  [--detail TEXT --debug-dir DIR --step TEXT]   (debugging info: goes only into the run log line, never into attempted_jobs.txt)
   record.py has --url-key URL      print the newest status recorded for that URL key, or 'none'
 
 STATUS is PENDING, APPLIED, FAILED, BLOCKED or UNCONFIRMED.
@@ -132,7 +133,8 @@ def cmd_write(a):
             os.makedirs(os.path.dirname(rl), exist_ok=True)
             with open(rl, 'a', encoding='utf-8') as f:
                 f.write(json.dumps({'listing': clean(a.listing) or rk, 'keys': {'url': key, 'role': rk}, 'status': status,
-                                    'reason': reason, 'fields_fixed': [x for x in (a.fields_fixed or '').split(',') if x.strip()]}) + '\n')
+                                    'reason': reason, 'fields_fixed': [x for x in (a.fields_fixed or '').split(',') if x.strip()],
+                                    'step': clean(a.step), 'detail': (a.detail or '').strip()[:3000], 'debug_dir': clean(a.debug_dir)}) + '\n')
             print('added a line to the run log')
 
 
@@ -151,6 +153,9 @@ def main():
     p.add_argument('--run-log')
     p.add_argument('--listing', default='')
     p.add_argument('--fields-fixed', default='')
+    p.add_argument('--detail', default='')
+    p.add_argument('--debug-dir', default='')
+    p.add_argument('--step', default='')
     p.set_defaults(fn=cmd_write)
     p = sub.add_parser('has')
     p.add_argument('--url-key', required=True)

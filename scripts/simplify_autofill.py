@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Try to click the "Autofill" button of the Simplify extension in the agent Chrome (port 9222).
+Standard library only; reuses the websocket client from cdp_act.py.
+
+  simplify_autofill.py [--tab N] [--wait 10] [--done-timeout 90] [--no-wait-done] [--dry-run] [--js-click]
+
+Simplify injects its panel into the page (a shadow root or an extension iframe), so the button is
+searched with the CDP DOM domain in "pierce" mode, which sees closed shadow roots and iframe documents.
+The button is scrolled into view and clicked with real mouse events at its centre (frame offsets are
+added for iframes). If the box cannot be computed, or --js-click is given, element.click() is used.
+
+Exit code 0 = a click was sent, 1 = button not found (extension missing, not signed in, panel closed,
+or no fillable form on the page), 2 = error, 3 = clicked but Simplify did not report "Autofill complete"
+within --done-timeout. After the click the script waits until the panel says "Autofill complete" and prints
+the Required / Optional counts it shows (use --no-wait-done to return right after the click).
+"""
+import argparse
+import os
+import re
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cdp_act  # noqa: E402
+
+# Button labels seen on Simplify: "Autofill", "Autofill this page", "Autofill application".
+LABEL = re.compile(r'^\W*auto[\s-]?fill(\s+(this\s+)?(page|application|job|form))?\W*$', re.I)
+CLICKABLE = {'BUTTON', 'A', 'DIV', 'SPAN', 'LI'}
+
+
+def attrs(node):
+    a = node.get('attributes') or []
+    return dict(zip(a[::2], a[1::2]))
+
+
+def text_of(node):
+    if node.get('nodeType') == 3:
+        return node.get('nodeValue', '')
+    out = ''
+    for c in node.get('children') or []:
+        out += text_of(c)
+    for s in node.get('shadowRoots') or []:
+        out += text_of(s)
+    return out
+
+
+def walk(node, frames=()):
+    """Yield (element, chain of iframe nodes it lives in)."""
+    if node.get('nodeType') == 1:
+        yield node, frames
+    for c in node.get('children') or []:
+        yield from walk(c, frames)
+    for s in node.get('shadowRoots') or []:
+        yield from walk(s, frames)
+    cd = node.get('contentDocument')
+    if cd:
+        yield from walk(cd, frames + (node,))
+
+
+def candidates(root):
+    found = []
+    for el, frames in walk(root):
+        if el['nodeName'] not in CLICKABLE:
+            continue
+        txt = ' '.join(text_of(el).split())
+        if not txt or len(txt) > 40 or not LABEL.match(txt):
+            continue
+        a = attrs(el)
+        role_btn = el['nodeName'] in ('BUTTON', 'A') or a.get('role') == 'button'
+        # prefer 'Autofill This Page' over the 'Autofill' tab, then real buttons
+        action = 0 if re.search(r'page|application|job|form', txt, re.I) else 1  # the tab is just 'Autofill'
+        found.append((action, 0 if role_btn else 1, el, frames, txt))
+    found = [f for f in found if f[0] == 0]  # never click the bare 'Autofill' tab
+    found.sort(key=lambda t: (t[0], t[1]))  # stable: document order within a tier
+    return found
+
+
+def center(ws, node_id):
+    box = ws.call('DOM.getBoxModel', {'nodeId': node_id})['model']['content']
+    xs, ys = box[0::2], box[1::2]
+    return (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
+
+
+def click_node(ws, el, frames, js_click):
+    nid = el['nodeId']
+    try:
+        ws.call('DOM.scrollIntoViewIfNeeded', {'nodeId': nid})
+    except RuntimeError:
+        pass
+    if not js_click:
+        try:
+            x, y = center(ws, nid)
+            for fr in frames:  # box coordinates are relative to the owning frame; add each iframe's offset
+                bx = ws.call('DOM.getBoxModel', {'nodeId': fr['nodeId']})['model']['content']
+                x, y = x + min(bx[0::2]), y + min(bx[1::2])
+            cdp_act.mouse_click(ws, x, y)
+            return 'mouse click at (%d, %d)' % (x, y)
+        except RuntimeError as e:
+            print('note: mouse click not possible (%s); using element.click()' % e)
+    obj = ws.call('DOM.resolveNode', {'nodeId': nid})['object']['objectId']
+    ws.call('Runtime.callFunctionOn', {'objectId': obj, 'functionDeclaration': 'function(){this.click()}'})
+    return 'element.click()'
+
+
+def panel_text(ws):
+    root = ws.call('DOM.getDocument', {'depth': -1, 'pierce': True})['root']
+    parts = []
+    for el, _ in walk(root):
+        if el['nodeName'] in ('SCRIPT', 'STYLE'):
+            continue
+        for c in el.get('children') or []:
+            if c.get('nodeType') == 3 and c.get('nodeValue', '').strip():
+                parts.append(c['nodeValue'].strip())
+    return ' '.join(parts)
+
+
+def wait_done(ws, timeout):
+    """Poll the Simplify panel until it reports completion. Returns the summary string or None."""
+    time.sleep(1.5)  # let a stale result from an earlier run clear
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        txt = panel_text(ws)
+        if re.search(r'autofill complete', txt, re.I):
+            out = ['%s %s/%s' % (x.group(1), x.group(2), x.group(3)) for x in re.finditer(r'(Required|Optional)\s*\(\s*(\d+) of (\d+) filled\)', txt, re.I)]
+            return 'Autofill complete. ' + ' '.join(out)
+        time.sleep(1)
+    return None
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--tab', type=int, default=None, help='tab index from cdp_act.py tabs (default: visible tab)')
+    ap.add_argument('--wait', type=float, default=10, help='seconds to keep looking for the button (default 10)')
+    ap.add_argument('--done-timeout', type=float, default=90, help='seconds to wait for "Autofill complete" (default 90)')
+    ap.add_argument('--no-wait-done', action='store_true', help='return right after the click')
+    ap.add_argument('--dry-run', action='store_true', help='find the button but do not click')
+    ap.add_argument('--js-click', action='store_true', help='use element.click() instead of mouse events')
+    args = ap.parse_args()
+    try:
+        tab, ws = cdp_act.pick(args)
+        ws.call('DOM.enable')
+        print('tab: %s' % tab.get('url', '')[:120])
+        deadline = time.time() + args.wait
+        while True:
+            root = ws.call('DOM.getDocument', {'depth': -1, 'pierce': True})['root']
+            found = candidates(root)
+            if found or time.time() >= deadline:
+                break
+            time.sleep(1)
+        if not found:
+            print('NOT FOUND: no "Autofill" button in the page, its shadow roots or iframes after %gs. '
+                  'Is Simplify installed, signed in, and its panel open on a page with a form?' % args.wait)
+            sys.exit(1)
+        _, _, el, frames, txt = found[0]
+        print('found: <%s> %r%s (%d candidate%s)' % (el['nodeName'].lower(), txt,
+              ' in iframe' if frames else '', len(found), '' if len(found) == 1 else 's'))
+        if args.dry_run:
+            return
+        print('clicked via ' + click_node(ws, el, frames, args.js_click))
+        if args.no_wait_done:
+            return
+        print('waiting for Simplify to finish...')
+        res = wait_done(ws, args.done_timeout)
+        if not res:
+            print('TIMEOUT: no "Autofill complete" after %gs; check the page' % args.done_timeout)
+            sys.exit(3)
+        print(res)
+    except SystemExit:
+        raise
+    except Exception as e:
+        print('ERROR: %s' % e)
+        sys.exit(2)
+
+
+if __name__ == '__main__':
+    main()

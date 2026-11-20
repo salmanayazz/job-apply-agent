@@ -3,6 +3,7 @@
  const cross = [];
  const walk = (d, depth) => {
    docs.push(d);
+   for (const e of d.querySelectorAll('*')) if (e.shadowRoot) walk(e.shadowRoot, depth);  // open shadow roots (SmartRecruiters, many web components)
    if (depth > 4) return;
    for (const f of d.querySelectorAll('iframe,frame')) {
      let ok = false;
@@ -30,9 +31,9 @@
  const buttons = [], fields = [], seen = new Set();
  let nested = 0;
  for (const D of docs) {
-   const inFrame = D !== document;
+   const inFrame = (D.ownerDocument || D) !== document;
    if (inFrame) nested++;
-   const off = frameOffset(D);
+   const off = frameOffset(D.ownerDocument || D);
    for (const e of D.querySelectorAll(SEL)) {
      if (seen.has(e) || !vis(e)) continue;
      const isField = e.tagName === 'INPUT' && !/^(submit|button|reset)$/i.test(e.type || '') || e.tagName === 'TEXTAREA' || e.tagName === 'SELECT';
@@ -49,7 +50,7 @@
        x: Math.round(screenX + offX + left + r.width / 2), y: Math.round(screenY + offY + top + r.height / 2),
        scroll_needed_px: Math.round(top + r.height / 2 - mid)});
    }
-   for (const e of D.querySelectorAll('input,select,textarea')) {
+   for (const e of D.querySelectorAll('input,select,textarea,button[aria-haspopup=listbox]')) {
      if (e.type === 'hidden' || !vis(e)) continue;
      let lab = (e.labels && e.labels[0] ? e.labels[0].innerText : (e.getAttribute('aria-label') || e.placeholder || e.name || '')).trim().replace(/\s+/g, ' ').slice(0, 60);
      const aid = e.getAttribute('data-automation-id') || e.getAttribute('data-testid') || '';
@@ -57,8 +58,8 @@
      const trap = /robots? only|do not enter|beecatcher|honeypot/i.test(lab + ' ' + aid + ' ' + (e.name || ''));
      if (trap) lab = (lab || aid || e.name) + ' (TRAP FIELD: never fill)';
      if (e.closest && e.closest('[role=dialog],[aria-modal=true]')) lab += ' [in popup]';
-     const filled = e.type === 'checkbox' || e.type === 'radio' ? e.checked : (e.value || '').length > 0;
-     fields.push({label: lab + (inFrame ? ' [in iframe]' : ''), type: e.type || e.tagName.toLowerCase(), required: !!(e.required || e.getAttribute('aria-required') === 'true'), filled: filled});
+     const filled = e.tagName === 'BUTTON' ? !/^(select one|select|choose|--|)$/i.test((e.innerText || '').trim()) : e.type === 'checkbox' || e.type === 'radio' ? e.checked : (e.value || '').length > 0;
+     fields.push({label: lab + (inFrame ? ' [in iframe]' : ''), type: e.tagName === 'BUTTON' ? 'dropdown' : (e.type || e.tagName.toLowerCase()), required: !!(e.required || e.getAttribute('aria-required') === 'true'), filled: filled});
    }
  }
  return JSON.stringify({url: location.href, title: document.title, visibility: document.visibilityState,

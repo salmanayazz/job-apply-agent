@@ -2,6 +2,7 @@
   const docs = [];
   const walk = (d, depth) => {
     docs.push(d);
+    for (const e of d.querySelectorAll('*')) if (e.shadowRoot) walk(e.shadowRoot, depth);  // open shadow roots (SmartRecruiters, many web components)
     if (depth > 4) return;
     for (const f of d.querySelectorAll('iframe,frame')) {
       try { const cd = f.contentDocument; if (cd && cd.documentElement) walk(cd, depth + 1); } catch (e) {}
@@ -32,7 +33,7 @@
       for (const e of D.querySelectorAll(spec.sel)) cands.push([e, 0]);
     } else if (spec.label) {
       const want = norm(spec.label);
-      for (const e of D.querySelectorAll('input,select,textarea,[contenteditable=true],[role=combobox],[role=textbox]')) {
+      for (const e of D.querySelectorAll('input,select,textarea,[contenteditable=true],[role=combobox],[role=textbox],button[aria-haspopup],[aria-haspopup=listbox]')) {
         if (e.type === 'hidden') continue;
         const names = [];
         if (e.labels) for (const l of e.labels) names.push(l.innerText);
@@ -47,7 +48,7 @@
       }
     } else if (spec.text) {
       const want = norm(spec.text);
-      for (const e of D.querySelectorAll('a,button,input[type=submit],input[type=button],[role=button],[role=link],[role=option],[role=tab],[role=menuitem],oc-button,spl-button,label,summary,li')) {
+      for (const e of D.querySelectorAll('a,button,input[type=submit],input[type=button],[role=button],[role=link],[role=option],[role=tab],[role=menuitem],[data-automation-id=promptOption],[data-automation-id=menuItem],oc-button,spl-button,label,summary,li')) {
         const t = norm(label(e));
         if (!t) continue;
         let score = 99;
@@ -70,7 +71,8 @@
   const lx = r.left + r.width / 2, ly = r.top + r.height / 2;
   const off = frameOffset(el.ownerDocument);
   const x = Math.round(off[0] + lx), y = Math.round(off[1] + ly);
-  const top = el.ownerDocument.elementFromPoint(lx, ly);
+  const rootN = el.getRootNode();
+  const top = (rootN.elementFromPoint ? rootN : el.ownerDocument).elementFromPoint(lx, ly);
   // Workday (and some others) lay a transparent overlay such as data-automation-id=click_filter over their buttons on
   // purpose: the overlay is what receives the click. A real mouse click at this point is correct, so it is not 'covered'.
   const sameControl = t => !!t && t !== el && (t.getAttribute('data-automation-id') === 'click_filter' ||

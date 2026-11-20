@@ -53,6 +53,11 @@ check('an unknown status is refused', rc != 0 and 'STATUS must be' in out, out)
 rc, out = run('write', 'FAILED', '--url-key', 'https://example.com/jobs/1', '--role-key', 'a|b|c', '--reason', 'line one\nline | two')
 last = lines('attempted_jobs.txt')[-1].split(' | ')
 check('pipes and newlines in a reason cannot break the format', len(last) == 6 and last[5] == 'line one line two', last)
+rc, out = run('write', 'FAILED', '--url-key', 'https://example.com/jobs/2', '--role-key', 'a|b|c', '--reason', 'short', '--run-log', tmp + '/run2.jsonl',
+              '--step', 'workday step 3', '--detail', 'clicked Next\nsaw error banner', '--debug-dir', '/x/y')
+import json as _j
+j = _j.loads(lines('../run2.jsonl')[0]) if lines('../run2.jsonl') else {}
+check('step, detail and debug_dir go to the run log only', j.get('step') == 'workday step 3' and 'error banner' in j.get('detail', '') and j.get('debug_dir') == '/x/y' and 'banner' not in lines('attempted_jobs.txt')[-1], j)
 rc, out = run('has', '--url-key', U)
 check('has returns the newest status', 'APPLIED' in out, out)
 rc, out = run('has', '--url-key', 'https://example.com/never')

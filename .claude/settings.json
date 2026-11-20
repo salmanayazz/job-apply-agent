@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(./scripts/secrets/**)",
+      "Edit(./scripts/secrets/**)",
+      "Bash(*scripts/secrets*)",
+      "Bash(*job_host.env*)"
+    ]
+  }
+}

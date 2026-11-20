@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Application Review</title>
+<style>
+:root{--bg:#f6f7f9;--fg:#1c2330;--mut:#667085;--card:#fff;--bd:#d9dee7;--ok:#127a3d;--bad:#b42318;--acc:#2f5bea}
+@media (prefers-color-scheme:dark){:root{--bg:#12151b;--fg:#e6e9ef;--mut:#98a2b3;--card:#1b2029;--bd:#2d3542;--ok:#4ade80;--bad:#f87171;--acc:#7c9bff}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.4 system-ui,sans-serif;height:100vh;display:flex}
+#side{width:340px;border-right:1px solid var(--bd);display:flex;flex-direction:column;background:var(--card)}
+#filters{display:flex;gap:4px;padding:8px;border-bottom:1px solid var(--bd);flex-wrap:wrap}
+button{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--bd);border-radius:6px;padding:5px 10px;cursor:pointer}
+button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+#list{overflow:auto;flex:1}
+.item{padding:10px 12px;border-bottom:1px solid var(--bd);cursor:pointer}
+.item.sel{background:color-mix(in srgb,var(--acc) 14%,transparent)}
+.item b{display:block}.item span{color:var(--mut);font-size:12px}
+.badge{float:right;font-size:11px;padding:1px 7px;border-radius:9px;border:1px solid var(--bd)}
+.badge.success{color:var(--ok);border-color:var(--ok)}.badge.failure{color:var(--bad);border-color:var(--bad)}
+#main{flex:1;display:flex;flex-direction:column;min-width:0}
+#head{padding:10px 14px;border-bottom:1px solid var(--bd);background:var(--card)}
+#head h1{font-size:16px;margin:0 0 2px}#head a{color:var(--acc)}
+#tabs{padding:8px 14px 0;display:flex;gap:4px}
+#view{flex:1;margin:8px 14px;border:1px solid var(--bd);background:#fff;border-radius:6px;min-height:0}
+#view iframe{width:100%;height:100%;border:0}
+#empty{display:flex;align-items:center;justify-content:center;height:100%;color:#667085}
+#review{padding:10px 14px;border-top:1px solid var(--bd);background:var(--card);display:flex;gap:10px;align-items:flex-start}
+textarea{flex:1;height:70px;font:inherit;padding:6px;border:1px solid var(--bd);border-radius:6px;background:var(--bg);color:var(--fg);resize:vertical}
+.v{display:flex;flex-direction:column;gap:6px}
+#verdict-success.on{background:var(--ok);border-color:var(--ok)}#verdict-failure.on{background:var(--bad);border-color:var(--bad)}
+#saved{color:var(--mut);font-size:12px}
+@media (max-width:700px){body{flex-direction:column}#side{width:100%;height:35vh}}
+</style></head><body>
+<div id="side">
+  <div id="filters">
+    <button data-f="" class="on">All</button><button data-f="unreviewed">Unreviewed</button>
+    <button data-f="success">Success</button><button data-f="failure">Failure</button>
+  </div>
+  <div id="list" data-testid="app-list"></div>
+</div>
+<div id="main">
+  <div id="head"><h1 id="title">Select an application</h1><div id="sub"></div></div>
+  <div id="tabs"><button id="tab-page" class="on">Job page</button><button id="tab-resume">Resume</button></div>
+  <div id="view"><div id="empty">Nothing selected</div></div>
+  <div id="review">
+    <div class="v">
+      <button id="verdict-success" data-testid="verdict-success">Success</button>
+      <button id="verdict-failure" data-testid="verdict-failure">Failure</button>
+    </div>
+    <textarea id="notes" data-testid="notes" placeholder="Description / notes"></textarea>
+    <div class="v"><button id="save" data-testid="save">Save</button><span id="saved"></span></div>
+  </div>
+</div>
+<script>
+let apps=[],cur=null,filter='',tab='page',verdict='unreviewed';
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function load(){
+  apps=await (await fetch('/api/apps')).json();
+  renderList();
+  if(!cur&&apps.length)select(apps[0].id);
+}
+function renderList(){
+  $('list').innerHTML=apps.filter(a=>!filter||a.verdict===filter).map(a=>
+    `<div class="item${cur&&cur.id===a.id?' sel':''}" data-id="${a.id}" data-testid="app-${a.id}">
+     <span class="badge ${a.verdict}">${a.verdict}</span><b>${esc(a.company)}</b><span>${esc(a.role)}</span></div>`).join('')
+    ||'<div class="item"><span>No applications</span></div>';
+}
+async function select(id){
+  cur=await (await fetch('/api/apps/'+id)).json();
+  $('title').textContent=cur.company+' — '+cur.role;
+  $('sub').innerHTML=`Applied ${esc(cur.applied_at)} · <a href="${esc(cur.url)}" target="_blank" rel="noopener noreferrer" id="original-link">original link</a>`;
+  verdict=cur.verdict;$('notes').value=cur.notes||'';$('saved').textContent='';
+  setVerdictUI();renderList();show();
+}
+function show(){
+  $('tab-page').classList.toggle('on',tab==='page');$('tab-resume').classList.toggle('on',tab==='resume');
+  if(!cur)return;
+  const has=tab==='page'?cur.has_page:cur.has_resume;
+  $('view').innerHTML=has
+    ?(tab==='page'?`<iframe sandbox src="/apps/${cur.id}/page.html"></iframe>`:`<iframe src="/apps/${cur.id}/resume.pdf"></iframe>`)
+    :`<div id="empty">${tab==='page'?'No page snapshot yet. Run: python3 ui/review.py snapshot '+cur.id:'No resume attached yet. Run: python3 ui/review.py attach-resume '+cur.id}</div>`;
+}
+function setVerdictUI(){
+  $('verdict-success').classList.toggle('on',verdict==='success');
+  $('verdict-failure').classList.toggle('on',verdict==='failure');
+}
+$('list').onclick=e=>{const i=e.target.closest('.item');if(i&&i.dataset.id)select(i.dataset.id)};
+$('filters').onclick=e=>{if(e.target.dataset.f===undefined)return;filter=e.target.dataset.f;
+  document.querySelectorAll('#filters button').forEach(b=>b.classList.toggle('on',b===e.target));renderList()};
+$('tab-page').onclick=()=>{tab='page';show()};$('tab-resume').onclick=()=>{tab='resume';show()};
+$('verdict-success').onclick=()=>{verdict=verdict==='success'?'unreviewed':'success';setVerdictUI()};
+$('verdict-failure').onclick=()=>{verdict=verdict==='failure'?'unreviewed':'failure';setVerdictUI()};
+$('save').onclick=async()=>{
+  if(!cur)return;
+  const r=await fetch('/api/apps/'+cur.id,{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({verdict,notes:$('notes').value})});
+  const j=await r.json();
+  $('saved').textContent=r.ok?'saved':'error: '+j.error;
+  if(r.ok){Object.assign(cur,j);await load()}
+};
+load();
+</script></body></html>

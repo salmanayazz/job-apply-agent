@@ -1,0 +1,1 @@
+- dont look in the secrets dir

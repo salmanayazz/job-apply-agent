@@ -19,6 +19,8 @@ Every command acts on the visible tab unless --tab N is given (N = index from `t
   select --label "Country" | --sel CSS   --value "Canada"        (native <select>: matches option text or value)
   check  --label "I agree" | --sel CSS   [--off]                 (checkbox / radio)
   upload --sel "input[type=file]" --file /path/to/file
+  dropdown --label "Phone Device Type" --value "Mobile"       custom (non-native) dropdown: opens it, waits for the options, clicks the match.
+                                                              --value accepts alternatives: "British Columbia|BC". On failure it prints the options it saw.
   shot   [PATH] [--full]                 save a PNG screenshot (default /home/hermes/scratch/shot.png)
   wait   [--text T] [--sel CSS] [--seconds N] [--timeout 15]
 
@@ -376,18 +378,106 @@ def cmd_check(args):
     state(ws)
 
 
+UPLOAD_FIND_JS = """(function(s){ const roots = [document];
+  (function add(r, d){ for (const e of r.querySelectorAll('*')) {
+      if (e.shadowRoot) { roots.push(e.shadowRoot); add(e.shadowRoot, d); }
+      if ((e.tagName === 'IFRAME' || e.tagName === 'FRAME') && d < 4) { try { const cd = e.contentDocument; if (cd && cd.documentElement) { roots.push(cd); add(cd, d + 1); } } catch (x) {} } } })(document, 0);
+  const all = []; for (const r of roots) for (const e of r.querySelectorAll(s.sel)) all.push(e);
+  window.__upl = all[s.nth] || null; return window.__upl; })(%s)"""
+
+
 def cmd_upload(args):
     t, ws = pick(args)
-    args.label = args.text = None
-    spec = {'sel': args.sel, 'label': None, 'text': None, 'nth': args.nth or 0, 'hidden_ok': True}
-    obj = ws.eval('(function(s){ const e = document.querySelectorAll(s.sel)[s.nth]; return e || null; })(%s)' % json.dumps(spec), by_value=False)
+    spec = {'sel': args.sel, 'nth': args.nth or 0}
+    obj = ws.eval(UPLOAD_FIND_JS % json.dumps(spec), by_value=False)
     if not obj or obj.get('subtype') == 'null' or 'objectId' not in obj:
-        raise RuntimeError('no element matches %r' % args.sel)
+        raise RuntimeError('no element matches %r (searched the page, same-origin iframes and open shadow roots)' % args.sel)
     if not os.path.isfile(args.file):
         raise RuntimeError('file not found: ' + args.file)
     ws.call('DOM.setFileInputFiles', {'files': [args.file], 'objectId': obj['objectId']})
-    n = ws.eval("(() => { const e = document.querySelectorAll(%s)[%d]; return e && e.files ? e.files.length : -1; })()" % (json.dumps(args.sel), args.nth or 0))
+    n = ws.eval("(() => { const e = window.__upl; return e && e.files ? e.files.length : -1; })()")
     print('attached %s (input now holds %s file(s))' % (os.path.basename(args.file), n))
+    state(ws)
+
+
+OPTIONS_JS = """((alts) => {
+  const norm = s => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+  const roots = [document];
+  (function add(r, d){ for (const e of r.querySelectorAll('*')) {
+      if (e.shadowRoot) { roots.push(e.shadowRoot); add(e.shadowRoot, d); }
+      if ((e.tagName === 'IFRAME' || e.tagName === 'FRAME') && d < 4) { try { const cd = e.contentDocument; if (cd && cd.documentElement) { roots.push(cd); add(cd, d + 1); } } catch (x) {} } } })(document, 0);
+  const trig = window.__act;
+  const SEL = '[role=option],[role=menuitem],[role=treeitem],[data-automation-id=promptOption],[data-automation-id=menuItem],[role=listbox] li,[role=menu] li,ul[class*=listbox] li,ul[class*=dropdown] li,ul[class*=select] li,li[class*=option],div[class*=option]';
+  const seen = new Set(), opts = [];
+  for (const r of roots) for (const e of r.querySelectorAll(SEL)) {
+    if (seen.has(e) || (trig && (e === trig || trig.contains(e)))) continue;
+    seen.add(e);
+    const b = e.getBoundingClientRect(); const cs = e.ownerDocument.defaultView.getComputedStyle(e);
+    if (b.width <= 0 || b.height <= 0 || cs.visibility === 'hidden' || cs.display === 'none') continue;
+    const t = norm(e.innerText || e.getAttribute('aria-label')); if (!t || t.length > 120) continue;
+    opts.push([e, t]);
+  }
+  const texts = opts.map(o => o[1]);
+  let hit = null;
+  for (const a of alts.map(norm)) {
+    hit = opts.find(o => o[1] === a) || opts.find(o => o[1].startsWith(a)) || opts.find(o => o[1].includes(a) && o[1].length < a.length + 30);
+    if (hit) break;
+  }
+  if (!hit) return {n: opts.length, texts: texts.slice(0, 30), hit: null};
+  const e = hit[0];
+  e.scrollIntoView({block: 'nearest', inline: 'nearest', behavior: 'instant'});
+  const r = e.getBoundingClientRect();
+  let ox = 0, oy = 0, w = e.ownerDocument.defaultView;
+  while (w && w.frameElement) { const fr = w.frameElement.getBoundingClientRect(); ox += fr.left + w.frameElement.clientLeft; oy += fr.top + w.frameElement.clientTop; w = w.parent; }
+  return {n: opts.length, texts: [], hit: {text: hit[1], x: Math.round(ox + r.left + r.width / 2), y: Math.round(oy + r.top + r.height / 2)}};
+})(%s)"""
+
+
+def shown(ws):
+    return ws.eval("(() => { const e = window.__act; if (!e) return ''; const v = e.tagName === 'BUTTON' ? e.innerText : (e.value !== undefined && e.value !== '' ? e.value : e.innerText);"
+                   " return (v || '').replace(/\\s+/g, ' ').trim().slice(0, 80); })()")
+
+
+def cmd_dropdown(args):
+    """Custom (non-native) dropdown: Workday prompts, Oracle comboboxes, React selects."""
+    t, ws = pick(args)
+    alts = [a.strip() for a in args.value.split('|') if a.strip()]
+    info = find(ws, args)
+    before = shown(ws)
+    print('dropdown %s %r currently shows %r' % (info['tag'], info['text'] or args.label or args.text or args.sel, before))
+
+    def poll(seconds):
+        end = time.time() + seconds
+        res = None
+        while time.time() < end:
+            res = ws.eval(OPTIONS_JS % json.dumps(alts))
+            if res['hit']:
+                return res
+            time.sleep(0.4)
+        return res
+
+    mouse_click(ws, info['x'], info['y'])
+    res = poll(6)
+    if not res or not res['hit']:
+        # no list or no match: type to filter, then look again, then try Enter
+        print('no matching option after opening (saw %d options); typing %r to filter' % (res['n'] if res else 0, alts[0]))
+        ws.eval("(() => { const e = window.__act; if (e && e.focus) e.focus(); return 1; })()")
+        ws.call('Input.insertText', {'text': alts[0]})
+        time.sleep(0.8)
+        res = poll(4)
+    if res and res['hit']:
+        mouse_click(ws, res['hit']['x'], res['hit']['y'])
+        time.sleep(0.6)
+        print('clicked option %r' % res['hit']['text'])
+    else:
+        press(ws, 'Enter')
+        time.sleep(0.6)
+    after = shown(ws)
+    print('field now shows %r' % after)
+    if after == before or not after or after.lower() in ('select one', 'select'):
+        seen = (res or {}).get('texts') or []
+        print('ERROR: the field did not change. Options visible: %s' % (seen if seen else 'none (the list never rendered; try cdp_dom.py, then --force on the trigger, then VNC)'))
+        sys.exit(1)
     state(ws)
 
 
@@ -454,6 +544,7 @@ def main():
     p = sub.add_parser('check', parents=[target]); p.add_argument('--off', action='store_true'); p.set_defaults(fn=cmd_check)
     p = sub.add_parser('upload', parents=[common]); p.add_argument('--sel', required=True); p.add_argument('--file', required=True)
     p.add_argument('--nth', type=int, default=0); p.set_defaults(fn=cmd_upload)
+    p = sub.add_parser('dropdown', parents=[target]); p.add_argument('--value', required=True); p.set_defaults(fn=cmd_dropdown)
     p = sub.add_parser('shot', parents=[common]); p.add_argument('path', nargs='?'); p.add_argument('--full', action='store_true'); p.set_defaults(fn=cmd_shot)
     p = sub.add_parser('wait', parents=[common]); p.add_argument('--text'); p.add_argument('--sel')
     p.add_argument('--seconds', type=float); p.add_argument('--timeout', type=float, default=15); p.set_defaults(fn=cmd_wait)

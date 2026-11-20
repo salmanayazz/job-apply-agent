@@ -1,0 +1,93 @@
+# Known issues: internship auto-apply
+
+Written 2026-11-13 (UTC). Only open items are listed. "Unverified" means nobody has confirmed it.
+No secrets are in this file.
+
+State when written: subagents job `1f3a651785fa` PAUSED, original job `23e623383275` PAUSED.
+Only one application has gone through so far: Rivian/VW, Summer 2027 (2026-11-13).
+
+## A. Failures in the last runs (cause not found)
+
+1. **Aptiv (Workday), dropdown questions.** Sign-in and the first two steps worked, then the 10-minute limit ran out on the dropdown questions. Which question stalled is unknown. Workday dropdowns are not native selects (click, then click an option). Nothing submitted. Listing: https://jobright.ai/jobs/info/6ada81c4950ef68d5185866c
+2. **Ciena (Workday), blank form after sign-in.** The apply form had no fields and no iframes. Could be slow load, a missing click or a block; not known. Listing: https://jobright.ai/jobs/info/6ada5dc254bbabbab0715512
+3. **SAP (SmartRecruiters).** Failed on 2026-11-11 (iframe / "I'm interested" button). The fixes since then were never re-tested on SAP.
+4. **CAPTCHA listings (Kinaxis, Garmin, Constellation).** Decided 2026-11-18: never solved by the agent. The subagent records BLOCKED with a reason starting 'CAPTCHA', and the parent sends a `MANUAL:` Discord line with the link so the owner applies by hand.
+5. **Amazon (passport.amazon.jobs).** Sign-in rejected twice. The log said the default password was used, so no `amazon.jobs` entry matched. Fix (needs the owner): add `amazon.jobs = <password>` to `job-apps/scripts/secrets/site_passwords.txt`.
+
+## A2. From the 2026-11-19 run (fixes untested on live sites)
+
+- Custom dropdowns (NVIDIA phone type, NOV Province, Aptiv, Valeris): new `cdp_act.py dropdown` (self-tested on Workday/Oracle-style mocks only).
+- Cook Medical iCIMS resume upload: `upload` now searches same-origin iframes and open shadow roots.
+- Western Digital SmartRecruiters (no fields found): `find.js`/`dom.js` now read open shadow roots. Closed shadow roots are still invisible.
+- Roblox Greenhouse embed: recipe added to the rules; which URL form works is unknown.
+- Copart Workday create-account loop: rules now say to fill Verify New Password too. Cause not confirmed.
+- Email verification (Sage, T-Mobile, ASML, ByteDance): rules now use `gmail_otp.py`. Untested on a live run; it needs GMAIL_ADDRESS and GMAIL_APP_PASSWORD in the environment the subagent's shell has (not confirmed where they are set).
+- Still TODO in `applicant_profile.txt`: professional reference (True Rx). Amazon needs an `amazon.jobs` entry in the site password list.
+- 2026-11-19: `clear_preventable.py --apply` removed 55 listings with fixable failures from `attempted_jobs.txt` so they are retried (backup: `data/attempted_jobs.txt.bak-*`).
+
+## B. Things to check by hand
+
+6. **Rivian/VW application was submitted.** Nobody reviewed the answers it gave. Check the confirmation email.
+7. **Ciena account.** The run notes conflict on whether a Workday account was created. Check email for a Workday confirmation.
+8. **Workday email verification.** A new Workday account may need an email the run cannot read. The rules say to mark BLOCKED. Not seen on a real run yet.
+
+## C. Untested changes (made 2026-11-13)
+
+9. **Workday popup/label/honeypot fix** (`find.js`, `dom.js`). Passes the test page (7 of 7). On the real Aptiv run, sign-in worked, so it helped. It has not been run beyond that.
+10. **Record tool `record.py`** (14 of 14 self-tests). Subagents and the parent use it. The Workday test wrote one line per listing with no duplicates. Not tested over a full uncapped run.
+11. **VM-only rule and low-risk-questions rule** (rules file). The low-risk rule worked on Rivian/VW. Not tested on other forms.
+12. **Per-site passwords** (`creds.py`). 32 of 32 self-tests. The Workday entry was used on both Workday listings. Other entries are untested.
+
+## D. Stray state
+
+13. Chrome opened `chrome://extensions/` during the Workday test run. Cause unknown.
+14. `current_run.marker` from 2026-11-11 was left over (the run saw it was stale).
+15. The Chrome debugging port (9222) dropped once after a tab closed. The parent restarted it.
+16. `job-apps/scripts/data/` has an empty allowlist and duplicate hyphenated copies of some files.
+
+## E. Security / cleanup (needs the owner)
+
+17. **Discord webhook URL was stored in plain text in the old `jobs.json` prompt**, and is in the `jobs.json.bak-*` files in `/opt/data/cron/`. Rotating the webhook is recommended.
+18. `/home/hermes/job-apps/backups/pre-secrets-20261113T170956Z/` holds a second copy of the secrets. Delete it when no longer needed.
+19. The VM had memory trouble (1.6 GB, now 7.4 GB). Swap and stopping Nextcloud were suggested to the owner; whether it was done is unconfirmed.
+
+## F. Open decisions
+
+20. **Simplify extension.** Installed in the agent profile (Simplify Copilot 3.1.14). Since 2026-11-18 the subagent runs `scripts/simplify_autofill.py` on every form page before filling anything itself, then audits and overrides work authorization, salary, EEO, start date and referral answers. Untested on a live run: whether the panel shows up and signs in on each ATS.
+21. **Original job `23e623383275`** still uses the old file paths. It will not work until updated. Left paused and unmodified on purpose.
+22. **Cron delivery.** Final reports go to local output only. Discord gets one message per listing from the run itself.
+
+## G. Unverified (suspicions, not facts)
+
+- `simplify_parse.py`: continuation rows and the closed / no-sponsorship / us-citizenship flags were never checked on live data.
+- Tesla "no Apply button" failure: scrolling was the guess; never confirmed.
+- `agent.max_turns 250` was set with `hermes config set`; the result was not seen, and it is not proven that cron uses it.
+- That Haiku gives up too easily after tool timeouts: inferred, not shown.
+
+## Where to look
+
+- Run outputs (host): `/opt/data/cron/output/1f3a651785fa/`
+- Run logs (VM): `/home/hermes/run_logs/`
+- Records (VM): `/home/hermes/job-apps/scripts/data/attempted_jobs.txt`, `applied_jobs.txt`
+- Rules the subagents follow: `/home/hermes/job-apps/prompts/child_rules.md`
+
+---
+# Run of 2026-11-18 (job 1f3a651785fa, uncapped, 129 API calls, 83 min)
+
+The run says: 52 listings queued, 1 new application, 37 blocked, 11 failed, 2 skipped by the one-listing-per-company cap.
+The records say: 2 APPLIED, 38 BLOCKED, 11 FAILED (the counts differ slightly from the report; see 25).
+Applied: Lean TECHniques (Software Intern - Hybrid); Rakuten International (Intern - Software Engineer, AI User Experience).
+The job is PAUSED again.
+
+## H. New problems from this run
+
+23. **A subagent (Assurant) reported a password was echoed into tool output.** Not verified. I searched the run log and the two record files for the default password and both site entries and found none. I did NOT search the subagent transcripts, the host cron output file, or the Discord channel. Treat the password used on that site as possibly exposed and rotate it. Which tool call echoed it is unknown.
+24. **Sign-in rejected on 7 sites:** ByteDance, General Atomics, IBM (IBMid), State Street, Nelnet, Sallie Mae, HCSC. None were retried (correct). Only two site entries exist in `site_passwords.txt` (one is `myworkdayjobs.com`), so most of these used the default password. Each needs its own entry, or an account created by hand.
+25. **Counts do not match.** The report says 1 new application and calls Rakuten "already applied", but `applied_jobs.txt` has Rakuten as an application with no note. Rakuten's record may be wrong. Check the Rakuten account or email.
+26. **Discord links are unverified.** The parent says several per-listing links were built from subagent output and not checked against each subagent's apply page URL. The Lean TECHniques link is one. Check against `/home/hermes/run_logs/cron_run_20261118T0656Z.jsonl`.
+27. **Workday failures:** Marvell (dropdown timeout, same as Aptiv) and Assurant (popup did not submit). The Workday dropdown problem (item 1) is now seen on 2 sites.
+28. **Other failures:** ZOVU (no form fields, same as Ciena in item 2); CNH (apply only on LinkedIn).
+29. **Parent broke the VM-only rule.** It tried to write `/home/hermes/scratch/build_run.py` with the host write tool and was refused (outside /opt/data). No harm, but the rule was not followed.
+30. **38 BLOCKED is high.** Reasons given: work authorization/citizenship/clearance, degree level, closed postings, and fields the resume cannot answer (addresses, references, GPA, SSN). Not reviewed one by one. Some may be wrong blocks (see the user's earlier complaint that it works by hand).
+31. **Source cap:** the Jobright US feed hit its 50-item cap, so the GitHub list filled the gap. Listings past 50 may be missed.
+32. **Chrome had been down for days** (port 9222 closed on 2026-11-18). The run needed a manual restart with `start_agent_chrome.sh`. Nothing restarts it by itself.
