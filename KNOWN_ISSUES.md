@@ -25,6 +25,12 @@ Only one application has gone through so far: Rivian/VW, Summer 2027 (2026-11-13
 - Still TODO in `applicant_profile.txt`: professional reference (True Rx). Amazon needs an `amazon.jobs` entry in the site password list.
 - 2026-11-19: `clear_preventable.py --apply` removed 55 listings with fixable failures from `attempted_jobs.txt` so they are retried (backup: `data/attempted_jobs.txt.bak-*`).
 
+## A4. Browser layer moved to Playwright (2026-11-20; mock-tested only)
+
+- `cdp_act.py`, `cdp_dom.py` and `simplify_autofill.py` run in a persistent Playwright connection (`scripts/browser.py` daemon); `discord_parse.py --browser` and `ui/store.py` connect directly. Same commands and output. Passes all mock selftests (cdp_act 24, widgets 24, workday 10, creds 33, browser 10), including forms inside cross-origin iframes, a tab stuck loading, and Chrome restarts. Not yet seen on a live ATS run.
+- `discord_parse.py --browser` and `ui/store.py` still connect per call, so a tab stuck loading at that moment can stall them for up to 15 s.
+- Owner decision: browser dialogs are now accepted automatically (before, the tools hung until VNC was used).
+
 ## B. Things to check by hand
 
 6. **Rivian/VW application was submitted.** Nobody reviewed the answers it gave. Check the confirmation email.

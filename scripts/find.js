@@ -1,15 +1,10 @@
 (spec) => {
+  // Runs in ONE frame (cdp_act.py runs it in every frame, cross-origin ones included, and keeps the best score).
+  // Returns null or {score, in_dialog, items: [{el, geo, info}]} for the best-scoring matches in this frame.
   const docs = [];
-  const walk = (d, depth) => {
-    docs.push(d);
-    for (const e of d.querySelectorAll('*')) if (e.shadowRoot) walk(e.shadowRoot, depth);  // open shadow roots (SmartRecruiters, many web components)
-    if (depth > 4) return;
-    for (const f of d.querySelectorAll('iframe,frame')) {
-      try { const cd = f.contentDocument; if (cd && cd.documentElement) walk(cd, depth + 1); } catch (e) {}
-    }
-  };
-  walk(document, 0);
-  const vis = e => { const r = e.getBoundingClientRect(); const cs = e.ownerDocument.defaultView.getComputedStyle(e);
+  const walk = d => { docs.push(d); for (const e of d.querySelectorAll('*')) if (e.shadowRoot) walk(e.shadowRoot); };  // open shadow roots
+  walk(document);
+  const vis = e => { const r = e.getBoundingClientRect(); const cs = getComputedStyle(e);
     return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none'; };
   const norm = s => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
   // Only button-like inputs may use .value as their label. Never read the value of a text, email or password field:
@@ -18,29 +13,23 @@
   const label = e => (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA' || e.tagName === 'SELECT')
     ? ((isBtnInput(e) ? e.value : '') || e.getAttribute('aria-label') || e.placeholder || e.name || '')
     : (e.innerText || e.getAttribute('aria-label') || '');
-  const frameOffset = (doc) => {
-    let ox = 0, oy = 0, w = doc.defaultView;
-    while (w && w.frameElement) {
-      const fr = w.frameElement.getBoundingClientRect();
-      ox += fr.left + w.frameElement.clientLeft; oy += fr.top + w.frameElement.clientTop;
-      w = w.parent;
-    }
-    return [ox, oy];
-  };
+  const TRAP = /robots? only|do not enter|beecatcher|honeypot/i;
   let cands = [];
   for (const D of docs) {
     if (spec.sel) {
       for (const e of D.querySelectorAll(spec.sel)) cands.push([e, 0]);
     } else if (spec.label) {
       const want = norm(spec.label);
-      for (const e of D.querySelectorAll('input,select,textarea,[contenteditable=true],[role=combobox],[role=textbox],button[aria-haspopup],[aria-haspopup=listbox]')) {
+      for (const e of D.querySelectorAll('input,select,textarea,[contenteditable=true],[role=combobox],[role=textbox],[role=radio],[role=checkbox],button[aria-haspopup],[aria-haspopup=listbox]')) {
         if (e.type === 'hidden') continue;
         const names = [];
         if (e.labels) for (const l of e.labels) names.push(l.innerText);
         names.push(e.getAttribute('aria-label'), e.placeholder, e.name, e.id, e.getAttribute('data-automation-id'), e.getAttribute('data-testid'), e.getAttribute('data-test'), e.getAttribute('data-qa'), e.title);
-        if (names.some(n => /robots? only|do not enter|beecatcher|honeypot/i.test(n || ''))) continue;
+        if (/^(radio|checkbox)$/.test(e.getAttribute('role') || '')) names.push(e.innerText);
+        if (names.some(n => TRAP.test(n || ''))) continue;
         const lb = e.getAttribute('aria-labelledby');
-        if (lb) for (const id of lb.split(' ')) { const n = D.getElementById(id); if (n) names.push(n.innerText); }
+        const root = e.getRootNode();
+        if (lb) for (const id of lb.split(' ')) { const n = root.getElementById ? root.getElementById(id) : document.getElementById(id); if (n) names.push(n.innerText); }
         let score = 99;
         for (const n of names) { const t = norm(n); if (!t) continue;
           if (t === want) score = Math.min(score, 0); else if (t.includes(want)) score = Math.min(score, 1); }
@@ -58,10 +47,10 @@
       }
     }
   }
-  // Custom radios/checkboxes (Oracle, Workday, many ATSs) hide the real input and show its label: accept those, click the label.
+  // Custom radios/checkboxes hide the real input and show its label: accept those, and click the label.
   const proxyOf = e => (/^(radio|checkbox)$/.test(e.type || '') && !vis(e) && e.labels) ? ([...e.labels].find(vis) || null) : null;
-  cands = cands.filter(c => vis(c[0]) || spec.hidden_ok || proxyOf(c[0]));
-  // --near "question text": keep only controls whose surrounding question/group contains that text (several Yes/No radios share the label 'No').
+  cands = cands.filter(c => vis(c[0]) || proxyOf(c[0]));
+  // --near "question text": keep only controls whose surrounding question/group contains that text.
   if (spec.near) {
     const nw = norm(spec.near);
     const depthOf = e => { let c = e; for (let i = 0; i < 7 && c; i++, c = c.parentElement) {
@@ -71,31 +60,16 @@
     if (near.length) cands = near;
   }
   // If a popup or modal dialog is open, only its own controls count (the page behind it is not clickable).
-  const dlgs = [...document.querySelectorAll('[role=dialog],[aria-modal=true]')].filter(d => { const r = d.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
-  if (dlgs.length) { const inside = cands.filter(c => dlgs.some(d => d.contains(c[0]))); if (inside.length) cands = inside; }
+  const dlgs = [...document.querySelectorAll('[role=dialog],[aria-modal=true]')].filter(vis);
+  let inDialog = false;
+  if (dlgs.length) { const inside = cands.filter(c => dlgs.some(d => d.contains(c[0]))); if (inside.length) { cands = inside; inDialog = true; } }
   cands.sort((a, b) => a[1] - b[1]);
-  if (!cands.length) return {found: false, count: 0};
+  if (!cands.length) return null;
   const best = cands.filter(c => c[1] === cands[0][1]);
-  const el = (best[spec.nth] || best[0])[0];
-  const geo = proxyOf(el) || el;
-  geo.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
-  const r = geo.getBoundingClientRect();
-  const lx = r.left + r.width / 2, ly = r.top + r.height / 2;
-  const off = frameOffset(el.ownerDocument);
-  const x = Math.round(off[0] + lx), y = Math.round(off[1] + ly);
-  const rootN = el.getRootNode();
-  const top = (rootN.elementFromPoint ? rootN : el.ownerDocument).elementFromPoint(lx, ly);
-  const topOk = t => !!t && (geo === el ? (el.contains(t) || t.contains(el)) : (geo.contains(t) || t.contains(geo) || el.contains(t)));
-  // Workday (and some others) lay a transparent overlay such as data-automation-id=click_filter over their buttons on
-  // purpose: the overlay is what receives the click. A real mouse click at this point is correct, so it is not 'covered'.
-  const sameControl = t => !!t && t !== el && (t.getAttribute('data-automation-id') === 'click_filter' ||
-    (t.parentElement === el.parentElement && norm(t.getAttribute('aria-label')) !== '' && norm(t.getAttribute('aria-label')) === norm(label(el))));
-  const overlay = sameControl(top);
-  const covered = !!top && !overlay && !topOk(top);
-  window.__act = el;
-  return {found: true, count: best.length, tag: el.tagName.toLowerCase(), type: el.type || '',
-          in_iframe: el.ownerDocument !== document,
-          text: label(el).replace(/\s+/g, ' ').trim().slice(0, 60),
-          x: x, y: y, disabled: !!el.disabled, covered: covered, overlay: overlay,
-          covered_by: covered ? (top.tagName.toLowerCase() + ' ' + (top.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 40)) : ''};
+  return {score: cands[0][1], in_dialog: inDialog, items: best.map(c => {
+    const el = c[0];
+    return {el: el, geo: proxyOf(el) || el,
+            info: {tag: el.tagName.toLowerCase(), type: el.type || '', disabled: !!el.disabled,
+                   text: label(el).replace(/\s+/g, ' ').trim().slice(0, 60)}};
+  })};
 }

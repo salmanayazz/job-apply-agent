@@ -256,32 +256,25 @@ def snapshot(aid, html_file=None, tab=None, navigate=True):
             return save_page(aid, mhtml_to_html(raw))
         return save_page(aid, raw.decode('utf-8', 'replace'))
     sys.path.insert(0, SCRIPTS)
-    import cdp_act
-    ts = cdp_act.pages()
-    if not ts:
+    import browser
+    if not browser.targets():
         raise Err('Chrome has no tabs (is the agent Chrome running on :9222? scripts/start_agent_chrome.sh)')
-    t = ts[tab if tab is not None else 0]
-    ws = cdp_act.WS(t['webSocketDebuggerUrl'])
-    if navigate:
-        ws.call('Page.navigate', {'url': m['url']})
-        end = time.time() + 25
-        time.sleep(1)
-        while time.time() < end:
+    with browser.session() as sess:
+        _, page = sess.pick(tab if tab is not None else 0)
+        if navigate:
             try:
-                if ws.eval('document.readyState') == 'complete':
-                    break
-            except Exception:
+                page.goto(m['url'], wait_until='load', timeout=25000)
+            except browser.PWTimeout:
                 pass
-            time.sleep(0.5)
-        time.sleep(2)
-    # scroll to trigger lazy content, then back
-    try:
-        ws.eval('window.scrollTo(0, document.body.scrollHeight)')
-        time.sleep(1)
-        ws.eval('window.scrollTo(0, 0)')
-    except Exception:
-        pass
-    r = ws.call('Page.captureSnapshot', {'format': 'mhtml'})
+            time.sleep(2)
+        # scroll to trigger lazy content, then back
+        try:
+            page.evaluate('() => window.scrollTo(0, document.body.scrollHeight)')
+            time.sleep(1)
+            page.evaluate('() => window.scrollTo(0, 0)')
+        except Exception:
+            pass
+        r = browser.cdp(page).send('Page.captureSnapshot', {'format': 'mhtml'})
     return save_page(aid, mhtml_to_html(r['data'].encode('utf-8', 'surrogateescape')))
 
 

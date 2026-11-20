@@ -1,15 +1,11 @@
 #!/usr/bin/env python3
 """Self-test for creds.py and for per-site passwords in cdp_act.py. Uses FAKE passwords in a temp folder.
 Never touches the real secrets folder. Opens and closes its own browser tabs."""
-import http.server
-import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
-import threading
-import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -94,75 +90,43 @@ check('creds.py which names the entry and hides the password', "b.localhost" in 
 r = subprocess.run([sys.executable, os.path.join(HERE, 'creds.py'), 'list'], capture_output=True, text=True)
 check('creds.py list hides passwords', 'PW_' not in r.stdout + r.stderr and 'abc=def' not in r.stdout)
 
-# ---- browser tests: the password must be chosen from the host of the page the field is on ----
-import cdp_act as A  # noqa: E402
+# ---- browser tests: the password must be chosen from the host of the frame the field is in ----
+from selftest_lib import Harness, Server  # noqa: E402
 
-FORM = (b"<!doctype html><title>CRED TEST</title><label for=p>Password</label><input id=p type=password>"
-        b"<label for=c>Confirm password</label><input id=c type=password><label for=e>Email</label><input id=e>")
-
-
-class H(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200)
-        self.send_header('Content-Type', 'text/html')
-        self.send_header('Content-Length', str(len(FORM)))
-        self.end_headers()
-        self.wfile.write(FORM)
-
-    def log_message(self, *a):
-        pass
-
-
-srv = http.server.ThreadingHTTPServer(('0.0.0.0', 0), H)
-port = srv.server_address[1]
-threading.Thread(target=srv.serve_forever, daemon=True).start()
-opened = []
-
-
-def open_tab(url):
-    t = json.loads(A.http('/json/new?' + url, 'PUT'))
-    opened.append(t['id'])
-    time.sleep(2.0)
-    idx = [i for i, x in enumerate(A.pages()) if x['id'] == t['id']][0]
-    return idx, A.WS(t['webSocketDebuggerUrl'])
-
-
-def act(*argv):
-    p = subprocess.run([sys.executable, os.path.join(HERE, 'cdp_act.py')] + list(argv), capture_output=True, text=True)
-    return p.stdout + p.stderr
-
-
+FORM = ("<!doctype html><title>CRED TEST</title><label for=p>Password</label><input id=p type=password>"
+        "<label for=c>Confirm password</label><input id=c type=password><label for=e>Email</label><input id=e>")
+T = Harness()
+T.results = results
+srv = Server({'/': FORM})
 leaks = []
 try:
     for host, want, label in (('a.b.localhost', 'PW_B_LOCAL', 'most specific entry wins over a shorter one'),
                               ('x.localhost', 'PW_LOCAL', 'another subdomain uses the parent entry'),
                               ('127.0.0.1', 'PW_DEFAULT', 'no matching entry uses the default')):
-        idx, ws = open_tab('http://%s:%d/' % (host, port))
-        got_host = ws.eval('location.hostname')
-        o1 = act('type', '--tab', str(idx), '--label', 'Password', '--secret', 'password')
-        o2 = act('type', '--tab', str(idx), '--label', 'Confirm password', '--secret', 'password')
-        o3 = act('type', '--tab', str(idx), '--label', 'Email', '--secret', 'email')
-        v1 = ws.eval("document.getElementById('p').value")
-        v2 = ws.eval("document.getElementById('c').value")
-        v3 = ws.eval("document.getElementById('e').value")
+        tab = T.open(url=srv.url('/', host=host), wait=2.0)
+        got_host = tab.js('location.hostname')
+        o1 = tab.act('type', '--label', 'Password', '--secret', 'password')[1]
+        o2 = tab.act('type', '--label', 'Confirm password', '--secret', 'password')[1]
+        o3 = tab.act('type', '--label', 'Email', '--secret', 'email')[1]
+        v1, v2, v3 = (tab.js("document.getElementById('%s').value" % i) for i in 'pce')
         check('browser (%s): %s' % (host, label), got_host == host and v1 == want and v2 == want, 'host=%r' % got_host)
         check('browser (%s): email typed from jobs.env' % host, v3 == 'tester@example.com')
         leaks.append(o1 + o2 + o3)
         if host == '127.0.0.1':
-            o4 = act('type', '--tab', str(idx), '--label', 'Password', '--secret', 'password', '--site', 'ciena.wd3.myworkdayjobs.com', '--clear')
-            check('browser: --site overrides the page host', ws.eval("document.getElementById('p').value") == 'PW_WORKDAY')
+            o4 = tab.act('type', '--label', 'Password', '--secret', 'password', '--site', 'ciena.wd3.myworkdayjobs.com', '--clear')[1]
+            check('browser: --site overrides the page host', tab.js("document.getElementById('p').value") == 'PW_WORKDAY')
             leaks.append(o4)
+    # a login form embedded from another site: the password follows the iframe's host, not the outer page's
+    srv.add('/outer', '<title>OUTER</title><iframe src="%s" style="width:600px;height:300px"></iframe>' % srv.url('/', host='a.b.localhost'))
+    tab = T.open(url=srv.url('/outer'), wait=2.5)
+    o5 = tab.act('type', '--label', 'Password', '--secret', 'password')[1]
+    check('browser: a field in a cross-origin iframe uses the iframe host entry', tab.js("document.getElementById('p').value", 'a.b.localhost') == 'PW_B_LOCAL', o5)
+    leaks.append(o5)
 finally:
-    for tid in opened:
-        try:
-            A.http('/json/close/' + tid)
-        except Exception:
-            pass
-    srv.shutdown()
-text = '\n'.join(leaks)
-check('no password appears in the tool output', 'PW_' not in text and 'abc=def' not in text)
-check('tool output names the entry used', "site entry 'b.localhost'" in text and 'default password' in text)
-for d in (tmp, empty, bad):
-    shutil.rmtree(d, ignore_errors=True)
-print('\nSUMMARY: %d passed, %d failed' % (sum(results), len(results) - sum(results)))
-sys.exit(0 if all(results) else 1)
+    srv.stop()
+    text = '\n'.join(leaks)
+    check('no password appears in the tool output', 'PW_' not in text and 'abc=def' not in text)
+    check('tool output names the entry used', "site entry 'b.localhost'" in text and 'default password' in text)
+    for d in (tmp, empty, bad):
+        shutil.rmtree(d, ignore_errors=True)
+    T.finish()

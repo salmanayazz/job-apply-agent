@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Try to click the "Autofill" button of the Simplify extension in the agent Chrome (port 9222).
-Standard library only; reuses the websocket client from cdp_act.py.
+"""Try to click the "Autofill" button of the Simplify extension in the agent Chrome (see browser.py).
 
   simplify_autofill.py [--tab N] [--wait 30] [--done-timeout 90] [--no-wait-done] [--dry-run] [--js-click]
 
 Simplify injects its panel into the page (a shadow root or an extension iframe), so the button is
-searched with the CDP DOM domain in "pierce" mode, which sees closed shadow roots and iframe documents.
+searched with the raw CDP DOM domain in "pierce" mode (browser.cdp), which sees closed shadow roots and
+iframe documents; Playwright's own locators cannot see closed shadow roots.
 The button is scrolled into view and clicked with real mouse events at its centre (frame offsets are
 added for iframes). If the box cannot be computed, or --js-click is given, element.click() is used.
 
@@ -21,7 +21,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import cdp_act  # noqa: E402
+import browser  # noqa: E402
 import metrics  # noqa: E402
 
 # Button labels seen on Simplify: "Autofill", "Autofill this page", "Autofill application".
@@ -77,34 +77,34 @@ def candidates(root):
 
 
 def center(ws, node_id):
-    box = ws.call('DOM.getBoxModel', {'nodeId': node_id})['model']['content']
+    box = ws.send('DOM.getBoxModel', {'nodeId': node_id})['model']['content']
     xs, ys = box[0::2], box[1::2]
     return (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
 
 
-def click_node(ws, el, frames, js_click):
+def click_node(page, ws, el, frames, js_click):
     nid = el['nodeId']
     try:
-        ws.call('DOM.scrollIntoViewIfNeeded', {'nodeId': nid})
-    except RuntimeError:
+        ws.send('DOM.scrollIntoViewIfNeeded', {'nodeId': nid})
+    except browser.PWError:
         pass
     if not js_click:
         try:
             x, y = center(ws, nid)
             for fr in frames:  # box coordinates are relative to the owning frame; add each iframe's offset
-                bx = ws.call('DOM.getBoxModel', {'nodeId': fr['nodeId']})['model']['content']
+                bx = ws.send('DOM.getBoxModel', {'nodeId': fr['nodeId']})['model']['content']
                 x, y = x + min(bx[0::2]), y + min(bx[1::2])
-            cdp_act.mouse_click(ws, x, y)
+            page.mouse.click(x, y)
             return 'mouse click at (%d, %d)' % (x, y)
-        except RuntimeError as e:
-            print('note: mouse click not possible (%s); using element.click()' % e)
-    obj = ws.call('DOM.resolveNode', {'nodeId': nid})['object']['objectId']
-    ws.call('Runtime.callFunctionOn', {'objectId': obj, 'functionDeclaration': 'function(){this.click()}'})
+        except browser.PWError as e:
+            print('note: mouse click not possible (%s); using element.click()' % browser.short(e))
+    obj = ws.send('DOM.resolveNode', {'nodeId': nid})['object']['objectId']
+    ws.send('Runtime.callFunctionOn', {'objectId': obj, 'functionDeclaration': 'function(){this.click()}'})
     return 'element.click()'
 
 
 def panel_text(ws):
-    root = ws.call('DOM.getDocument', {'depth': -1, 'pierce': True})['root']
+    root = ws.send('DOM.getDocument', {'depth': -1, 'pierce': True})['root']
     parts = []
     for el, _ in walk(root):
         if el['nodeName'] in ('SCRIPT', 'STYLE'):
@@ -128,22 +128,27 @@ def wait_done(ws, timeout):
     return None
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--tab', type=int, default=None, help='tab index from cdp_act.py tabs (default: visible tab)')
+def run(sess, argv):
+    """Called by the browser daemon. Returns the exit code."""
+    ap = argparse.ArgumentParser(prog='simplify_autofill.py', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--tab', default=None, help='tab index from cdp_act.py tabs, or tab id (default: visible tab)')
     ap.add_argument('--wait', type=float, default=30, help='seconds to keep looking for the button (default 30)')
     ap.add_argument('--done-timeout', type=float, default=90, help='seconds to wait for "Autofill complete" (default 90)')
     ap.add_argument('--no-wait-done', action='store_true', help='return right after the click')
     ap.add_argument('--dry-run', action='store_true', help='find the button but do not click')
     ap.add_argument('--js-click', action='store_true', help='use element.click() instead of mouse events')
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
+    host = ''
+    ws = None
     try:
-        tab, ws = cdp_act.pick(args)
-        ws.call('DOM.enable')
+        tab, page = sess.pick(args.tab)
+        host = browser.host_of(tab.get('url', ''))
+        ws = browser.cdp(page)
+        ws.send('DOM.enable')
         print('tab: %s' % tab.get('url', '')[:120])
         deadline = time.time() + args.wait
         while True:
-            root = ws.call('DOM.getDocument', {'depth': -1, 'pierce': True})['root']
+            root = ws.send('DOM.getDocument', {'depth': -1, 'pierce': True})['root']
             found = candidates(root)
             if found or time.time() >= deadline:
                 break
@@ -151,31 +156,37 @@ def main():
         if not found:
             print('NOT FOUND: no "Autofill" button in the page, its shadow roots or iframes after %gs. '
                   'Is Simplify installed, signed in, and its panel open on a page with a form?' % args.wait)
-            metrics.log('simplify', False, why='button not found', host=tab.get('url', '').split('/')[2] if '//' in tab.get('url', '') else '')
+            metrics.log('simplify', False, why='button not found', host=host)
             sys.exit(1)
         _, _, el, frames, txt = found[0]
         print('found: <%s> %r%s (%d candidate%s)' % (el['nodeName'].lower(), txt,
               ' in iframe' if frames else '', len(found), '' if len(found) == 1 else 's'))
         if args.dry_run:
             return
-        print('clicked via ' + click_node(ws, el, frames, args.js_click))
+        print('clicked via ' + click_node(page, ws, el, frames, args.js_click))
         if args.no_wait_done:
             return
         print('waiting for Simplify to finish...')
         res = wait_done(ws, args.done_timeout)
         if not res:
             print('TIMEOUT: no "Autofill complete" after %gs; check the page' % args.done_timeout)
-            metrics.log('simplify', False, why='no Autofill complete before timeout', host=tab.get('url', '').split('/')[2] if '//' in tab.get('url', '') else '')
+            metrics.log('simplify', False, why='no Autofill complete before timeout', host=host)
             sys.exit(3)
         print(res)
-        metrics.log('simplify', True, host=tab.get('url', '').split('/')[2] if '//' in tab.get('url', '') else '', summary=str(res)[:100])
+        metrics.log('simplify', True, host=host, summary=str(res)[:100])
     except SystemExit:
         raise
     except Exception as e:
-        print('ERROR: %s' % e)
-        metrics.log('simplify', False, why='error: %s' % e)
+        print('ERROR: %s' % browser.short(e))
+        metrics.log('simplify', False, why='error: %s' % browser.short(e), host=host)
         sys.exit(2)
+    finally:
+        if ws is not None:
+            try:
+                ws.detach()
+            except Exception:
+                pass
 
 
 if __name__ == '__main__':
-    main()
+    browser.main_for('simplify_autofill')

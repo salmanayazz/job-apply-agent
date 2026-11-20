@@ -6,7 +6,7 @@
 
 A listing is cleared only when its NEWEST status is FAILED or BLOCKED, it was never APPLIED, and the reason matches a fixable
 cause (tool or dropdown trouble, time limit, sign-in/account, email code, or a profile fact that now exists) and does NOT match
-a real eligibility reason (citizenship, clearance, sponsorship, Master's/PhD, closed, deadline, CAPTCHA, LinkedIn, SSN, signature).
+a real eligibility reason (citizenship, clearance, sponsorship, Master's/PhD, closed, deadline, CAPTCHA, LinkedIn, SSN).
 """
 import fcntl
 import os
@@ -20,12 +20,13 @@ F = os.path.join(os.environ.get('JOB_APPS_DATA_DIR') or os.path.join(HERE, 'data
 LOCK = os.environ.get('JOB_APPS_LOCK') or '/home/hermes/.jobs.lock'
 
 REAL = re.compile(r'citizen|clearance|sponsor|work authori[sz]|authori[sz]ed to work|u\.?s\.? person|master|phd|ms summer|graduate student|closed|no longer|deadline|expired|'
-                  r'captcha|linkedin|social security|signature|export|degree in|engineering degree|us-based school|located in the united states|'
+                  r'captcha|linkedin|social security|degree in|engineering degree|us-based school|located in the united states|'
                   r'french|bilingual|account exists|professional reference|supervisor|graduation date|too (early|late)|company mismatch|us school|already applied|duplicate', re.I)
 FIXABLE = re.compile(r'sign-?in|password|account|create|verification|verify|one-time|otp|code could not|email code|'
                      r'10 minute|time limit|budget|dropdown|iframe|did not render|no (form )?fields|not reachable|not navigate|does not navigate|blank|stalled|unclear|covered|overlay|popup|'
                      r'not in resume|not answerable|not answered|resume does not|cannot be answered|not in (the )?profile|missing|not given|'
                      r'province|address|postal|housing|swift|ever worked|worked for|amazon|twitch|co-?op|thesis|gpa|high school|language|proficien|conflict|background|non-?compete|tutor|start year|start date|location \(city\)|country|home city|rating|'
+                     r'signature|legal name|attest|export|age over|18\+|essential functions|overtime|attendance|debar|fda|dod|u\.?s\.? person radio|'
                      r'upload|resume source|select|oracle|smartrecruiters|greenhouse|workday|icims|apply menu|no application form', re.I)
 
 

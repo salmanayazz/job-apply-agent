@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """Workday-style form test on a throwaway page: no labels (data-automation-id only), a honeypot field,
-a hidden copy of the form behind a popup dialog. Uses a temp secrets folder with FAKE values."""
-import json, os, subprocess, sys, tempfile, time, shutil, urllib.parse
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
-tmp = tempfile.mkdtemp(prefix='wd_test_', dir='/home/hermes/scratch')
-open(tmp + '/jobs.env', 'w').write('JOB_EMAIL=wd@example.com\nJOB_PASSWORD=PW_DEFAULT\n')
-open(tmp + '/site_passwords.txt', 'w').write('localhost = PW_WD\n')
-os.environ['JOB_APPS_SECRETS_DIR'] = tmp
-import cdp_act as A
+a hidden copy of the form behind a popup dialog, and the click_filter overlay. Uses a temp secrets folder
+with FAKE values and its own headless Chrome (see selftest_lib.py)."""
+import os
+import shutil
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sec = tempfile.mkdtemp(prefix='wd_test_')
+open(sec + '/jobs.env', 'w').write('JOB_EMAIL=wd@example.com\nJOB_PASSWORD=PW_DEFAULT\n')
+open(sec + '/site_passwords.txt', 'w').write('localhost = PW_WD\n')
+os.environ['JOB_APPS_SECRETS_DIR'] = sec
+from selftest_lib import Harness  # noqa: E402
 
 HTML = """<!doctype html><title>WD TEST</title>
 <div id=page><h2>Create Account</h2>
@@ -25,43 +29,29 @@ HTML = """<!doctype html><title>WD TEST</title>
 <input name=website data-automation-id=beecatcher type=text style="display:block">
 <div style="position:relative;width:120px;height:36px"><button id=sib data-automation-id=signInSubmitButton style="width:120px;height:36px" onclick="this.dataset.hit=1">Sign In</button>
 <div data-automation-id=click_filter role=button aria-label="Sign In" tabindex=0 style="position:absolute;inset:0" onclick="document.getElementById('sib').dataset.hit='overlay'"></div></div></div>"""
-t = json.loads(A.http('/json/new?data:text/html;charset=utf-8,' + urllib.parse.quote(HTML), 'PUT'))
-time.sleep(1.5)
-idx = [i for i, x in enumerate(A.pages()) if x['id'] == t['id']][0]
-ws = A.WS(t['webSocketDebuggerUrl'])
-res = []
-def run(*a):
-    p = subprocess.run([sys.executable, os.path.join(HERE, 'cdp_act.py')] + list(a), capture_output=True, text=True)
-    return p.stdout + p.stderr
-def js(x): return ws.eval(x)
-def check(n, ok, d=''):
-    res.append(bool(ok)); print(('PASS ' if ok else 'FAIL ') + n + ('' if ok else ' :: ' + str(d)))
+
+T = Harness()
 try:
-    o1 = run('type', '--tab', str(idx), '--label', 'email', '--secret', 'email')
-    o2 = run('type', '--tab', str(idx), '--label', 'password', '--secret', 'password', '--site', 'localhost')
-    inner_email = js("document.querySelector('[role=dialog] [data-automation-id=email]').value")
-    inner_pw = js("document.querySelector('[role=dialog] [data-automation-id=password]').value")
-    outer_email = js("document.querySelector('#page [data-automation-id=email]').value")
-    outer_pw = js("document.querySelector('#page [data-automation-id=password]').value")
-    trap_a = js("[...document.querySelectorAll('[data-automation-id=beecatcher]')].map(e => e.value).join('')")
-    check('unlabeled field found by data-automation-id (email) and filled in the popup', inner_email == 'wd@example.com', o1[-160:])
-    check('unlabeled password field found and filled in the popup', inner_pw == 'PW_WD', o2[-160:])
-    check('the form behind the popup was left alone', outer_email == '' and outer_pw == '')
-    check('the honeypot field was never filled', trap_a == '')
-    o3 = run('type', '--tab', str(idx), '--label', 'robots only', '--value', 'x')
-    check('asking for the trap field by name is refused', 'no visible element' in o3 and js("[...document.querySelectorAll('[data-automation-id=beecatcher]')].map(e => e.value).join('')") == '', o3[-120:])
-    dom = subprocess.run([sys.executable, os.path.join(HERE, 'cdp_dom.py')], capture_output=True, text=True).stdout
-    check('inspector labels unlabeled fields and flags the trap', 'TRAP FIELD' in dom and 'email' in dom and '[in popup]' in dom, dom[-300:])
-    o4 = run('click', '--tab', str(idx), '--label', 'password')
-    o5 = run('click', '--tab', str(idx), '--sel', '[role=dialog] input[type=password]')
-    check('clicking a filled password field does not echo its value', 'PW_' not in o4 + o5, (o4 + o5)[-200:])
-    o6 = run('click', '--tab', str(idx), '--text', 'Sign In', '--nth', '0')
-    check('Workday click_filter overlay is not reported as covering the Sign In button', 'WARNING: another element covers' not in o6, o6[-200:])
-    check('the click reached the Workday overlay', js("document.getElementById('sib').dataset.hit") in ('overlay', '1'), o6[-200:])
-    check('no password in tool output', 'PW_' not in o1 + o2 + o3 + o4 + o5 + o6)
+    tab = T.open(HTML)
+    js = tab.js
+    _, o1 = tab.act('type', '--label', 'email', '--secret', 'email')
+    _, o2 = tab.act('type', '--label', 'password', '--secret', 'password', '--site', 'localhost')
+    T.check('unlabeled field found by data-automation-id (email) and filled in the popup', js("document.querySelector('[role=dialog] [data-automation-id=email]').value") == 'wd@example.com', o1)
+    T.check('unlabeled password field found and filled in the popup', js("document.querySelector('[role=dialog] [data-automation-id=password]').value") == 'PW_WD', o2)
+    T.check('the form behind the popup was left alone', js("document.querySelector('#page [data-automation-id=email]').value") == '' and js("document.querySelector('#page [data-automation-id=password]').value") == '')
+    trap = "[...document.querySelectorAll('[data-automation-id=beecatcher]')].map(e => e.value).join('')"
+    T.check('the honeypot field was never filled', js(trap) == '')
+    _, o3 = tab.act('type', '--label', 'robots only', '--value', 'x')
+    T.check('asking for the trap field by name is refused', 'no visible element' in o3 and js(trap) == '', o3)
+    dom = tab.dom()
+    T.check('inspector labels unlabeled fields and flags the trap', 'TRAP FIELD' in dom and 'email' in dom and '[in popup]' in dom, dom[-300:])
+    _, o4 = tab.act('click', '--label', 'password')
+    _, o5 = tab.act('click', '--sel', '[role=dialog] input[type=password]')
+    T.check('clicking a filled password field does not echo its value', 'PW_' not in o4 + o5, o4 + o5)
+    _, o6 = tab.act('click', '--text', 'Sign In', '--nth', '0')
+    T.check('Workday click_filter overlay is not reported as covering the Sign In button', 'covers the target' not in o6, o6)
+    T.check('the click reached the Workday overlay', js("document.getElementById('sib').dataset.hit") in ('overlay', '1'), o6)
+    T.check('no password in tool output', 'PW_' not in o1 + o2 + o3 + o4 + o5 + o6)
 finally:
-    try: A.http('/json/close/' + t['id'])
-    except Exception: pass
-    shutil.rmtree(tmp, ignore_errors=True)
-print('\nSUMMARY: %d passed, %d failed' % (sum(res), len(res) - sum(res)))
-sys.exit(0 if all(res) else 1)
+    shutil.rmtree(sec, ignore_errors=True)
+    T.finish()

@@ -8,7 +8,7 @@ import shutil
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 tmp = tempfile.mkdtemp(prefix='rec_test_', dir='/home/hermes/scratch')
-env = dict(os.environ, JOB_APPS_DATA_DIR=tmp + '/data', JOB_APPS_LOCK=tmp + '/lock')
+env = dict(os.environ, JOB_APPS_DATA_DIR=tmp + '/data', JOB_APPS_LOCK=tmp + '/lock', JOB_APPS_EVENTS=tmp + '/events.jsonl')  # never touch the real metrics log
 res = []
 
 

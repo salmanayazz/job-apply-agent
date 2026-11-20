@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Self test for custom dropdowns (Workday/Oracle style), open shadow roots and file inputs inside iframes.
-Uses a throwaway page in a NEW tab; touches nothing else."""
-import json, os, subprocess, sys, tempfile, time, urllib.parse
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
-import cdp_act as A
+"""Self test for custom dropdowns (Workday/Oracle/react-select style), hidden radios, ARIA checkboxes, open shadow
+roots, and same-origin and CROSS-ORIGIN iframes. Own headless Chrome by default (see selftest_lib.py)."""
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from selftest_lib import Harness, Server  # noqa: E402
 
 HTML = """<!doctype html><title>WIDGETS</title><body>
 <div id=host></div>
@@ -19,55 +21,78 @@ HTML = """<!doctype html><title>WIDGETS</title><body>
 <div class="select__control"><div class="select__single-value">Bachelor's Degree</div><input id=dg role=combobox aria-label="Degree" value=""></div>
 <fieldset><legend>Worked at Fortive?</legend><label><input type=radio name=q1 id=a1 style="position:absolute;opacity:0;width:0;height:0">Yes</label><label><input type=radio name=q1 id=a2 style="position:absolute;opacity:0;width:0;height:0">No</label></fieldset>
 <fieldset><legend>Need visa?</legend><label><input type=radio name=q2 id=b1 style="position:absolute;opacity:0;width:0;height:0">Yes</label><label><input type=radio name=q2 id=b2 style="position:absolute;opacity:0;width:0;height:0">No</label></fieldset>
-<div role=radio aria-checked=false id=cr onclick="this.setAttribute('aria-checked','true')" tabindex=0>Custom Yes</div>
-<iframe id=fr srcdoc="<input type=file id=f>" style="width:300px;height:60px"></iframe>
+<div role=checkbox aria-checked=false id=cr onclick="this.setAttribute('aria-checked', this.getAttribute('aria-checked') === 'true' ? 'false' : 'true')" tabindex=0>Custom consent</div>
+<iframe id=fr srcdoc="<label for=e>Frame email</label><input id=e type=email><label for=c>I consent</label><input id=c type=checkbox><button id=b onclick=&quot;document.getElementById('o').innerText='IFRAME-CLICKED'&quot;>Frame continue</button><div id=o>none</div><input type=file id=f>" style="width:400px;height:120px"></iframe>
 <script>const r=document.getElementById('host').attachShadow({mode:'open'});
 r.innerHTML='<label>Given name <input id=gn type=text></label> <button id=nx onclick="this.dataset.hit=1">Continue</button>';</script>
 </body>"""
-res = []
-def check(n, ok, d=''):
-    res.append(bool(ok)); print(('PASS ' if ok else 'FAIL ') + n + ('' if ok else ' :: ' + str(d)[:300]))
-def tabidx():
-    return str([i for i, x in enumerate(A.pages()) if x['id'] == t['id']][0])  # Chrome reorders its list as tabs are used
-def run(*a):
-    a = [tabidx() if x == '@TAB' else x for x in a]
-    p = subprocess.run([sys.executable, os.path.join(HERE, 'cdp_act.py')] + list(a), capture_output=True, text=True)
-    return p.returncode, p.stdout + p.stderr
 
-t = json.loads(A.http('/json/new?data:text/html;charset=utf-8,' + urllib.parse.quote(HTML), 'PUT'))
-time.sleep(1.5)
-idx = [i for i, x in enumerate(A.pages()) if x['id'] == t['id']][0]
-tab = ['--tab', '@TAB']
-ws = A.WS(t['webSocketDebuggerUrl'])
-tmp = tempfile.NamedTemporaryFile(suffix='.pdf', delete=False); tmp.write(b'%PDF-1.4 test'); tmp.close()
+# Cross-origin: the outer page is served from 127.0.0.1, the form iframe from localhost (a different site).
+XFORM = """<!doctype html><title>EMBED</title><body>
+<label for=xn>Legal first name</label><input id=xn>
+<label><input type=checkbox id=xc> I accept the privacy notice</label>
+<button id=xdd aria-haspopup=listbox aria-label="Pronouns" onclick="if(!document.getElementById('xl')){const u=document.createElement('ul');u.id='xl';u.setAttribute('role','listbox');
+ for(const t of ['He/him','She/her','Decline']){const li=document.createElement('li');li.setAttribute('role','option');li.textContent=t;li.onclick=()=>{document.getElementById('xdd').innerText=t;u.remove();};u.appendChild(li);} document.body.appendChild(u);}">Select One</button>
+<input type=file id=xf>
+<button id=xs onclick="document.getElementById('xo').innerText='EMBED-SUBMITTED'">Submit application</button><div id=xo>-</div>
+</body>"""
+
+T = Harness()
+srv = Server({'/form': XFORM})
+srv.add('/outer', '<!doctype html><title>CAREERS</title><h1>Careers page</h1>'
+                  '<iframe id=gh src="%s" style="width:700px;height:400px"></iframe>' % srv.url('/form', host='localhost'))
+up = os.path.join(T.tmp, 'resume_test.pdf')
+open(up, 'wb').write(b'%PDF-1.4 test')
 try:
-    rc, o = run('type', *tab, '--label', 'Given name', '--value', 'Ann')
-    check('type finds a field inside an open shadow root', rc == 0 and ws.eval("document.getElementById('host').shadowRoot.getElementById('gn').value") == 'Ann', o)
-    rc, o = run('click', *tab, '--text', 'Continue')
-    check('click finds a button inside an open shadow root', rc == 0 and ws.eval("document.getElementById('host').shadowRoot.getElementById('nx').dataset.hit") == '1', o)
-    rc, o = run('dropdown', *tab, '--label', 'Phone Device Type', '--value', 'Mobile')
-    check('Workday-style dropdown: list renders late, option clicked', rc == 0 and ws.eval("document.getElementById('dd').innerText") == 'Mobile', o)
-    rc, o = run('dropdown', *tab, '--label', 'Province', '--value', 'British Columbia|BC')
-    check('Oracle-style combobox with codes only: alternative "BC" matched', rc == 0 and ws.eval("document.getElementById('pv').value") == 'BC', o)
-    rc, o = run('dropdown', *tab, '--label', 'Never Opens', '--value', 'Anything')
-    check('a dropdown that never opens fails loudly with a hint', rc == 1 and 'did not change' in o, o)
-    rc, o = run('dropdown', *tab, '--label', 'Degree', '--value', "Bachelors|Bachelor's")
-    check('react-select already holding the value is left alone (value lives outside the input)', rc == 0 and 'already set' in o, o)
-    rc, o = run('check', *tab, '--label', 'No', '--near', 'Fortive')
-    check('radio with hidden input: label clicked, right question chosen', rc == 0 and ws.eval("document.getElementById('a2').checked && !document.getElementById('b2').checked"), o)
-    rc, o = run('check', *tab, '--label', 'No', '--near', 'visa')
-    check('second Yes/No group picked by --near', rc == 0 and ws.eval("document.getElementById('b2').checked && document.getElementById('a2').checked"), o)
-    run('activate', *tab); time.sleep(0.5)
-    dom = subprocess.run([sys.executable, os.path.join(HERE, 'cdp_dom.py')], capture_output=True, text=True).stdout
-    check('inspector lists shadow-root fields and dropdown triggers', 'Given name' in dom and 'dropdown' in dom, dom[-400:])
-    import re as _re
-    m = _re.search(r'\n  Degree \|[^\n]*', dom)
-    check('inspector reports the react-select Degree as filled', m and m.group(0).strip().endswith('True'), m.group(0) if m else dom[-300:])
-    rc, o = run('upload', *tab, '--sel', 'input[type=file]', '--file', tmp.name)
-    check('upload reaches a file input inside a same-origin iframe', rc == 0 and '1 file' in o, o)
+    tab = T.open(HTML)
+    rc, o = tab.act('type', '--label', 'Given name', '--value', 'Ann')
+    T.check('type finds a field inside an open shadow root', rc == 0 and tab.js("document.getElementById('host').shadowRoot.getElementById('gn').value") == 'Ann', o)
+    rc, o = tab.act('click', '--text', 'Continue')
+    T.check('click finds a button inside an open shadow root', rc == 0 and tab.js("document.getElementById('host').shadowRoot.getElementById('nx').dataset.hit") == '1', o)
+    rc, o = tab.act('dropdown', '--label', 'Phone Device Type', '--value', 'Mobile')
+    T.check('Workday-style dropdown: list renders late, option clicked', rc == 0 and tab.js("document.getElementById('dd').innerText") == 'Mobile', o)
+    rc, o = tab.act('dropdown', '--label', 'Province', '--value', 'British Columbia|BC')
+    T.check('Oracle-style combobox with codes only: alternative "BC" matched', rc == 0 and tab.js("document.getElementById('pv').value") == 'BC', o)
+    rc, o = tab.act('dropdown', '--label', 'Never Opens', '--value', 'Anything')
+    T.check('a dropdown that never opens fails loudly with a hint', rc == 1 and 'did not change' in o, o)
+    rc, o = tab.act('dropdown', '--label', 'Degree', '--value', "Bachelors|Bachelor's")
+    T.check('react-select already holding the value is left alone (value lives outside the input)', rc == 0 and 'already set' in o, o)
+    rc, o = tab.act('check', '--label', 'No', '--near', 'Fortive')
+    T.check('radio with hidden input: label clicked, right question chosen', rc == 0 and tab.js("document.getElementById('a2').checked && !document.getElementById('b2').checked"), o)
+    rc, o = tab.act('check', '--label', 'No', '--near', 'visa')
+    T.check('second Yes/No group picked by --near', rc == 0 and tab.js("document.getElementById('b2').checked && document.getElementById('a2').checked"), o)
+    rc, o = tab.act('check', '--label', 'Custom consent')
+    T.check('ARIA checkbox (div role=checkbox) ticked and verified', rc == 0 and tab.js("document.getElementById('cr').getAttribute('aria-checked')") == 'true', o)
+    rc, o = tab.act('type', '--label', 'Frame email', '--value', 'jane.doe@example.com')
+    T.check('type into a same-origin iframe field', rc == 0 and tab.js("document.getElementById('fr').contentDocument.getElementById('e').value") == 'jane.doe@example.com', o)
+    rc, o = tab.act('check', '--label', 'I consent')
+    T.check('check a box in a same-origin iframe', rc == 0 and tab.js("document.getElementById('fr').contentDocument.getElementById('c').checked") is True, o)
+    rc, o = tab.act('click', '--text', 'Frame continue')
+    T.check('click a button in a same-origin iframe', rc == 0 and tab.js("document.getElementById('fr').contentDocument.getElementById('o').innerText") == 'IFRAME-CLICKED', o)
+    rc, o = tab.act('upload', '--sel', 'input[type=file]', '--file', up)
+    T.check('upload reaches a file input inside a same-origin iframe', rc == 0 and '1 file' in o, o)
+    dom = tab.dom()
+    T.check('inspector lists shadow-root fields, dropdown triggers and iframe fields', 'Given name' in dom and 'dropdown' in dom and 'Frame email [in iframe' in dom, dom[-600:])
+    m = re.search(r'\n  Degree \|[^\n]*', dom)
+    T.check('inspector reports the react-select Degree as filled', m and m.group(0).strip().endswith('True'), m.group(0) if m else dom[-300:])
+
+    x = T.open(url=srv.url('/outer'), wait=2.5)
+    T.check('test setup: the embed iframe really is cross-origin', x.js("document.getElementById('gh').contentDocument === null") is True)
+    dom = x.dom()
+    T.check('inspector reads fields inside a cross-origin iframe', 'Legal first name [in iframe localhost]' in dom and 'Submit application [in iframe localhost]' in dom, dom[-600:])
+    rc, o = x.act('type', '--label', 'Legal first name', '--value', 'Ann')
+    T.check('type into a cross-origin iframe field', rc == 0 and x.js("document.getElementById('xn').value", 'localhost') == 'Ann', o)
+    rc, o = x.act('check', '--label', 'I accept the privacy notice')
+    T.check('check a box in a cross-origin iframe', rc == 0 and x.js("document.getElementById('xc').checked", 'localhost') is True, o)
+    rc, o = x.act('dropdown', '--label', 'Pronouns', '--value', 'Decline')
+    T.check('custom dropdown in a cross-origin iframe', rc == 0 and x.js("document.getElementById('xdd').innerText", 'localhost') == 'Decline', o)
+    rc, o = x.act('upload', '--sel', '#xf', '--file', up)
+    T.check('upload into a cross-origin iframe', rc == 0 and x.js("document.getElementById('xf').files.length", 'localhost') == 1, o)
+    rc, o = x.act('click', '--text', 'Submit application')
+    T.check('click a button in a cross-origin iframe', rc == 0 and x.js("document.getElementById('xo').innerText", 'localhost') == 'EMBED-SUBMITTED', o)
+    rc, o = x.act('wait', '--text', 'EMBED-SUBMITTED', '--timeout', '3')
+    T.check('wait sees text inside a cross-origin iframe', rc == 0, o)
+    T.check('Chrome still up and no tab closed by the tools', T.page_count() == T.before + 2)
 finally:
-    try: A.http('/json/close/' + t['id'])
-    except Exception: pass
-    os.unlink(tmp.name)
-print('\nSUMMARY: %d passed, %d failed' % (sum(res), len(res) - sum(res)))
-sys.exit(0 if all(res) else 1)
+    srv.stop()
+    T.finish()
