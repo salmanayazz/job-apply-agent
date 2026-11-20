@@ -120,6 +120,13 @@ def cmd_write(a):
         with open(os.path.join(DATA, 'attempted_jobs.txt'), 'a', encoding='utf-8') as f:
             f.write('%s | %s | %s | %s | %d | %s\n' % (ts, key, rk, status, a.attempts, reason))
         print('recorded %s (attempts %d) in attempted_jobs.txt' % (status, a.attempts))
+        if status != 'PENDING' and not reason.lower().startswith('prescreen'):
+            try:
+                sys.path.insert(0, HERE)
+                import metrics
+                metrics.log('listing', status == 'APPLIED', status=status, why=reason[:80], listing=key)
+            except Exception:
+                pass
         if status == 'APPLIED':
             have = [l for l in read_lines(os.path.join(DATA, 'applied_jobs.txt')) if len(l.split(' | ')) >= 5 and l.split(' | ')[4].strip() == key]
             if have:

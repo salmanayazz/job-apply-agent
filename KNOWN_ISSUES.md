@@ -91,3 +91,15 @@ The job is PAUSED again.
 30. **38 BLOCKED is high.** Reasons given: work authorization/citizenship/clearance, degree level, closed postings, and fields the resume cannot answer (addresses, references, GPA, SSN). Not reviewed one by one. Some may be wrong blocks (see the user's earlier complaint that it works by hand).
 31. **Source cap:** the Jobright US feed hit its 50-item cap, so the GitHub list filled the gap. Listings past 50 may be missed.
 32. **Chrome had been down for days** (port 9222 closed on 2026-11-18). The run needed a manual restart with `start_agent_chrome.sh`. Nothing restarts it by itself.
+
+## A3. From the 2026-11-20 run
+
+- Lucid Motors x2, Sony, Vermeer, Deliveroo (Greenhouse react-select, Workday phone code): the fields were ALREADY filled by Simplify. The inspector (`dom.js`) and `cdp_act.py dropdown` read only the input's value, which is empty for react-select and Workday chips, so they reported 'not filled / did not change'. Fixed: both now read the displayed value; `dropdown` prints 'already set' and exits 0. Self-tested on a mock (widgets_selftest, 9 pass); not yet seen on the live sites.
+- Deliveroo Location (City): typed text landed in the phone country search box. `type` now refuses (exit 1, nothing typed) when focus is on another element and says to press Escape / use the suggestion list.
+- Clearwater 'no start date': rule now uses the soonest upcoming term instead of BLOCKED.
+- Bombardier Terms dialog: added the CONSENT / TERMS DIALOGS rule (scroll the dialog to the bottom).
+- Owner decisions still open: Snowflake 'government or state-owned employment' (ICBC is a BC Crown corporation: Yes or No?), Snowflake in-office/hours-per-week confirmation, Citadel GPA scale with no 4.33 option and its return-offer / competing-offer questions, IBM account exists but the password is rejected (needs a manual reset), CAPTCHAs (Veolia, Paycom x2, Match, LCS, Tektronix).
+- New: `scripts/metrics.py` logs success and failure events to ~/run_logs/events.jsonl (otp, simplify, dropdown, upload, listing outcome automatically; signin, account_create, email_verify, captcha, submit by the agent). `metrics.py summary [--since HOURS]` prints rate per area; the parent prints it at the end of a run.
+- Ralliant Oracle radio: `check` now verifies state, falls back (mouse, label, element.click(), set + events), handles hidden inputs with visible labels, and takes `--near "question text"` to choose among several Yes/No groups (mock-tested, widgets_selftest 11 pass; live Oracle untested).
+- Two Sigma no Next button: new NO NEXT / CONTINUE BUTTON rule (wait, compare page, look under other names/iframes, fill missing required fields).
+- New VERIFY BEFORE YOU FAIL rule: no FAILED for 'would not fill' without a screenshot showing the field empty or wrong.

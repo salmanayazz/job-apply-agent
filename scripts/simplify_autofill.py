@@ -2,7 +2,7 @@
 """Try to click the "Autofill" button of the Simplify extension in the agent Chrome (port 9222).
 Standard library only; reuses the websocket client from cdp_act.py.
 
-  simplify_autofill.py [--tab N] [--wait 10] [--done-timeout 90] [--no-wait-done] [--dry-run] [--js-click]
+  simplify_autofill.py [--tab N] [--wait 30] [--done-timeout 90] [--no-wait-done] [--dry-run] [--js-click]
 
 Simplify injects its panel into the page (a shadow root or an extension iframe), so the button is
 searched with the CDP DOM domain in "pierce" mode, which sees closed shadow roots and iframe documents.
@@ -22,6 +22,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cdp_act  # noqa: E402
+import metrics  # noqa: E402
 
 # Button labels seen on Simplify: "Autofill", "Autofill this page", "Autofill application".
 LABEL = re.compile(r'^\W*auto[\s-]?fill(\s+(this\s+)?(page|application|job|form))?\W*$', re.I)
@@ -130,7 +131,7 @@ def wait_done(ws, timeout):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--tab', type=int, default=None, help='tab index from cdp_act.py tabs (default: visible tab)')
-    ap.add_argument('--wait', type=float, default=10, help='seconds to keep looking for the button (default 10)')
+    ap.add_argument('--wait', type=float, default=30, help='seconds to keep looking for the button (default 30)')
     ap.add_argument('--done-timeout', type=float, default=90, help='seconds to wait for "Autofill complete" (default 90)')
     ap.add_argument('--no-wait-done', action='store_true', help='return right after the click')
     ap.add_argument('--dry-run', action='store_true', help='find the button but do not click')
@@ -150,6 +151,7 @@ def main():
         if not found:
             print('NOT FOUND: no "Autofill" button in the page, its shadow roots or iframes after %gs. '
                   'Is Simplify installed, signed in, and its panel open on a page with a form?' % args.wait)
+            metrics.log('simplify', False, why='button not found', host=tab.get('url', '').split('/')[2] if '//' in tab.get('url', '') else '')
             sys.exit(1)
         _, _, el, frames, txt = found[0]
         print('found: <%s> %r%s (%d candidate%s)' % (el['nodeName'].lower(), txt,
@@ -163,12 +165,15 @@ def main():
         res = wait_done(ws, args.done_timeout)
         if not res:
             print('TIMEOUT: no "Autofill complete" after %gs; check the page' % args.done_timeout)
+            metrics.log('simplify', False, why='no Autofill complete before timeout', host=tab.get('url', '').split('/')[2] if '//' in tab.get('url', '') else '')
             sys.exit(3)
         print(res)
+        metrics.log('simplify', True, host=tab.get('url', '').split('/')[2] if '//' in tab.get('url', '') else '', summary=str(res)[:100])
     except SystemExit:
         raise
     except Exception as e:
         print('ERROR: %s' % e)
+        metrics.log('simplify', False, why='error: %s' % e)
         sys.exit(2)
 
 

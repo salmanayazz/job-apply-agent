@@ -23,6 +23,10 @@ import json
 import os
 import re
 import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import metrics  # noqa: E402
 
 HOST = 'imap.gmail.com'
 
@@ -84,12 +88,14 @@ def extract_codes(subject, body):
 def fetch(n=10, max_age_min=None, sender=None, unseen=False):
     addr, pw = os.environ.get('GMAIL_ADDRESS'), os.environ.get('GMAIL_APP_PASSWORD')
     if not addr or not pw:
+        metrics.log('otp', False, why='GMAIL_ADDRESS/GMAIL_APP_PASSWORD not set')
         raise SystemExit('set GMAIL_ADDRESS and GMAIL_APP_PASSWORD (a Google app password)')
     try:
         M = imaplib.IMAP4_SSL(HOST)
         M.login(addr, pw.replace(' ', ''))
     except (imaplib.IMAP4.error, OSError) as e:
         print('gmail login/connect failed: %s' % e, file=sys.stderr)
+        metrics.log('otp', False, why='gmail login/connect failed')
         sys.exit(2)
     results = []
     try:
@@ -130,8 +136,15 @@ def main():
     ap.add_argument('--from', dest='sender')
     ap.add_argument('--unseen', action='store_true')
     ap.add_argument('--json', action='store_true')
+    ap.add_argument('--wait', type=float, default=0, help='keep polling every 5s for up to this many seconds until a code arrives (use with --max-age-min so old codes are ignored)')
     a = ap.parse_args()
+    t0 = time.time()
     res = fetch(a.n, a.max_age_min, a.sender, a.unseen)
+    while not res and time.time() - t0 < a.wait:
+        time.sleep(5)
+        res = fetch(a.n, a.max_age_min, a.sender, a.unseen)
+    waited = round(time.time() - t0)
+    metrics.log('otp', bool(res), found=len(res), sender=a.sender or '', waited_s=waited, why='' if res else 'no code in mailbox within %ds' % waited)
     if a.json:
         print(json.dumps(res, indent=1))
     else:

@@ -53,7 +53,7 @@ def main():
         if any(x[3] == 'APPLIED' for x in allp[k]) or p[3] not in ('FAILED', 'BLOCKED'):
             continue
         reason = p[5]
-        if REAL.search(reason) or not FIXABLE.search(reason) or re.match(r'(amazon|kinaxis)\|', p[2]):  # amazon: needs an amazon.jobs password entry; kinaxis: CAPTCHA
+        if REAL.search(reason) or not FIXABLE.search(reason) or re.match(r'(amazon|kinaxis|ibm|bytedance)\|', p[2]):  # amazon: needs an amazon.jobs password entry; kinaxis: CAPTCHA
             continue
         clear.append((k, p))
     for k, p in clear:

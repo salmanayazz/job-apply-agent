@@ -99,3 +99,4 @@ If the response is HTTP 429, wait the retry_after time and retry once. Keep each
 
 FINAL RESPONSE (local run log)
 One line: counts of applied, failed/blocked, unconfirmed, and skipped (closed or sponsorship-excluded, already applied or attempted). Then list any sources that could not be read. Never fabricate listings, confirmations, or results.
+END OF RUN: after the last listing's message, run `python3 /home/hermes/job-apps/scripts/metrics.py summary --since 12` and put its table in the run log (not Discord). It shows success and failure counts per area (otp, simplify, dropdown, upload, signin, listing...), so weak spots are visible even when nothing crashed.

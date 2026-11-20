@@ -40,6 +40,7 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import creds  # per-site passwords; see creds.py
+import metrics  # success/failure event log; see metrics.py
 
 PORT = 9222
 
@@ -176,7 +177,7 @@ def state(ws):
 
 
 def find(ws, args):
-    spec = {'sel': args.sel, 'label': args.label, 'text': args.text, 'nth': args.nth or 0}
+    spec = {'sel': args.sel, 'label': args.label, 'text': args.text, 'nth': args.nth or 0, 'near': getattr(args, 'near', None)}
     info = ws.eval('(%s)(%s)' % (FIND_JS, json.dumps(spec)))
     if not info or not info.get('found'):
         what = args.sel or args.label or args.text
@@ -314,6 +315,12 @@ def cmd_type(args):
         ws.eval("(() => { const e = window.__act; if (e && e.select) e.select(); else document.execCommand('selectAll'); return 1; })()")
         press(ws, 'Delete')
     if value:
+        foc = ws.eval("(() => { const e = window.__act; let a = document.activeElement; while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;"
+                      " if (a && a.tagName === 'IFRAME') return 'iframe';"
+                      " return (!e || a === e || e.contains(a) || a.contains(e)) ? 'ok' : (a ? a.tagName + ' ' + (a.getAttribute('aria-label') || a.placeholder || a.name || a.className || '').toString().slice(0, 50) : 'none'); })()")
+        if foc not in ('ok', 'iframe'):
+            metrics.log('type', False, why='focus_elsewhere', focus=foc, label=args.label or '')
+            raise RuntimeError('focus is on a different element (%s), not the target; nothing typed. An open dropdown or popup is probably stealing focus: press Escape (cdp_act.py key Escape), click the target again, or for an address/city autocomplete type then pick the suggestion' % foc)
         ws.call('Input.insertText', {'text': value})
     out = ws.eval("(() => { const e = window.__act; const v = (e.value !== undefined ? e.value : e.innerText) || '';"
                   " return JSON.stringify({len: v.length, at: v.includes('@')}); })()")
@@ -364,17 +371,53 @@ def cmd_select(args):
     state(ws)
 
 
+CHECKED_JS = """(() => { const e = window.__act; if (!e) return null;
+  if (typeof e.checked === 'boolean' && /^(radio|checkbox)$/.test(e.type || '')) return e.checked;
+  let c = e; for (let i = 0; i < 4 && c; i++, c = c.parentElement) { const a = c.getAttribute && c.getAttribute('aria-checked'); if (a) return a === 'true'; }
+  return null; })()"""
+
+
 def cmd_check(args):
+    """Tick/untick a checkbox or pick a radio, then VERIFY the page's state; falls back from a real click to the label to element.click()."""
     t, ws = pick(args)
     info = find(ws, args)
     want = not args.off
-    now = ws.eval('!!window.__act.checked')
+    now = ws.eval(CHECKED_JS)
     if now == want:
         print('already %s' % ('checked' if want else 'unchecked'))
+        metrics.log('check', True, how='already', host=ws.eval('location.hostname'))
+        state(ws)
+        return
+    how = 'mouse click'
+    mouse_click(ws, info['x'], info['y'])
+    time.sleep(0.4)
+    now = ws.eval(CHECKED_JS)
+    if now != want and now is not None:
+        how = 'label click'
+        ws.eval("(() => { const e = window.__act; const l = e.labels && e.labels[0] || e.closest('label'); if (l) l.click(); return 1; })()")
+        time.sleep(0.4)
+        now = ws.eval(CHECKED_JS)
+    if now != want and now is not None:
+        how = 'element.click()'
+        ws.eval("(() => { window.__act.click(); return 1; })()")
+        time.sleep(0.4)
+        now = ws.eval(CHECKED_JS)
+    if now != want and now is not None:
+        how = 'set checked + events'
+        ws.eval("(() => { const e = window.__act; e.checked = %s; for (const n of ['input', 'change', 'click']) e.dispatchEvent(new Event(n, {bubbles: true})); return 1; })()" % ('true' if want else 'false'))
+        time.sleep(0.4)
+        now = ws.eval(CHECKED_JS)
+    host = ws.eval('location.hostname')
+    if now is None:
+        print('clicked (%s); this control exposes no checked state, so confirm with a screenshot' % how)
+        metrics.log('check', True, how=how + ' unverified', host=host)
+    elif now == want:
+        print('now %s (via %s)' % ('checked' if want else 'unchecked', how))
+        metrics.log('check', True, how=how, host=host)
     else:
-        mouse_click(ws, info['x'], info['y'])
-        time.sleep(0.3)
-        print('now %s' % ('checked' if ws.eval('!!window.__act.checked') else 'unchecked'))
+        metrics.log('check', False, why='state did not change after 4 methods', host=host)
+        print('ERROR: still %s after mouse click, label click, element.click() and setting it directly. Take a screenshot to see what the page shows, and read any validation message; if the page shows the right choice, move on.' % ('checked' if now else 'unchecked'))
+        sys.exit(1)
     state(ws)
 
 
@@ -397,6 +440,7 @@ def cmd_upload(args):
     ws.call('DOM.setFileInputFiles', {'files': [args.file], 'objectId': obj['objectId']})
     n = ws.eval("(() => { const e = window.__upl; return e && e.files ? e.files.length : -1; })()")
     print('attached %s (input now holds %s file(s))' % (os.path.basename(args.file), n))
+    metrics.log('upload', n not in (0, -1), host=ws.eval('location.hostname'), files=n)
     state(ws)
 
 
@@ -433,9 +477,20 @@ OPTIONS_JS = """((alts) => {
 })(%s)"""
 
 
+SHOWN_JS = """(() => { const e = window.__act; if (!e) return '';
+  if (e.tagName === 'BUTTON') return (e.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 80);
+  if (e.value !== undefined && e.value !== '' && e.type !== 'checkbox') return String(e.value).replace(/\\s+/g, ' ').trim().slice(0, 80);
+  let c = e;
+  for (let i = 0; i < 5 && c; i++, c = c.parentElement) {
+    const v = c.querySelector && c.querySelector('[class*=singleValue],[class*=single-value],[class*=multiValue],[class*=multi-value],[data-automation-id=selectedItem]');
+    if (v && (v.innerText || '').trim()) return v.innerText.replace(/\\s+/g, ' ').trim().slice(0, 80);
+  }
+  return (e.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 80); })()"""
+
+
 def shown(ws):
-    return ws.eval("(() => { const e = window.__act; if (!e) return ''; const v = e.tagName === 'BUTTON' ? e.innerText : (e.value !== undefined && e.value !== '' ? e.value : e.innerText);"
-                   " return (v || '').replace(/\\s+/g, ' ').trim().slice(0, 80); })()")
+    """The value a person would see in the control (react-select and Workday keep it outside the input)."""
+    return ws.eval(SHOWN_JS)
 
 
 def cmd_dropdown(args):
@@ -445,6 +500,12 @@ def cmd_dropdown(args):
     info = find(ws, args)
     before = shown(ws)
     print('dropdown %s %r currently shows %r' % (info['tag'], info['text'] or args.label or args.text or args.sel, before))
+    bl = before.lower()
+    if before and any(a.lower() in bl or bl in a.lower() for a in alts if len(a) > 1) and bl not in ('select one', 'select'):
+        print('already set to %r (matches %s); left unchanged' % (before, alts))
+        metrics.log('dropdown', True, how='already_set', label=args.label or '', value=before)
+        state(ws)
+        return
 
     def poll(seconds):
         end = time.time() + seconds
@@ -475,9 +536,11 @@ def cmd_dropdown(args):
     after = shown(ws)
     print('field now shows %r' % after)
     if after == before or not after or after.lower() in ('select one', 'select'):
+        metrics.log('dropdown', False, label=args.label or '', want=alts[0], tag=info['tag'], host=ws.eval('location.hostname'))
         seen = (res or {}).get('texts') or []
         print('ERROR: the field did not change. Options visible: %s' % (seen if seen else 'none (the list never rendered; try cdp_dom.py, then --force on the trigger, then VNC)'))
         sys.exit(1)
+    metrics.log('dropdown', True, how='clicked' if res and res.get('hit') else 'enter', label=args.label or '', host=ws.eval('location.hostname'))
     state(ws)
 
 
@@ -524,6 +587,7 @@ def main():
     target.add_argument('--label')
     target.add_argument('--text')
     target.add_argument('--nth', type=int, default=0)
+    target.add_argument('--near', help='question text near the control, to pick the right Yes/No among several')
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='cmd', required=True)
     sub.add_parser('tabs', parents=[common]).set_defaults(fn=cmd_tabs)

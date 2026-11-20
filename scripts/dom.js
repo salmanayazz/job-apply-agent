@@ -27,6 +27,16 @@
  const offX = (outerWidth - innerWidth) / 2;
  const offY = outerHeight - innerHeight - 2 * offX;
  const mid = innerHeight / 2;
+ const shownVal = e => {  // what the user SEES: react-select / Workday multiselect keep the value outside the input
+   if (e.tagName === 'BUTTON') return (e.innerText || '').trim();
+   if (e.value !== undefined && e.value !== '' && e.type !== 'checkbox' && e.type !== 'radio') return String(e.value);
+   let c = e;
+   for (let i = 0; i < 5 && c; i++, c = c.parentElement) {
+     const v = c.querySelector && c.querySelector('[class*=singleValue],[class*=single-value],[class*=multiValue],[class*=multi-value],[data-automation-id=selectedItem],[data-automation-id=multiSelectContainer] [data-automation-id=promptOption]');
+     if (v && (v.innerText || '').trim()) return v.innerText.trim();
+   }
+   return '';
+ };
  const SEL = 'a,button,input[type=submit],input[type=button],[role=button],[role=link],[role=tab],[role=menuitem],oc-button,spl-button,[class*=button]';
  const buttons = [], fields = [], seen = new Set();
  let nested = 0;
@@ -58,7 +68,7 @@
      const trap = /robots? only|do not enter|beecatcher|honeypot/i.test(lab + ' ' + aid + ' ' + (e.name || ''));
      if (trap) lab = (lab || aid || e.name) + ' (TRAP FIELD: never fill)';
      if (e.closest && e.closest('[role=dialog],[aria-modal=true]')) lab += ' [in popup]';
-     const filled = e.tagName === 'BUTTON' ? !/^(select one|select|choose|--|)$/i.test((e.innerText || '').trim()) : e.type === 'checkbox' || e.type === 'radio' ? e.checked : (e.value || '').length > 0;
+     const filled = e.tagName === 'BUTTON' ? !/^(select one|select|choose|--|)$/i.test((e.innerText || '').trim()) : e.type === 'checkbox' || e.type === 'radio' ? e.checked : (e.value || '').length > 0 || shownVal(e).length > 0;
      fields.push({label: lab + (inFrame ? ' [in iframe]' : ''), type: e.tagName === 'BUTTON' ? 'dropdown' : (e.type || e.tagName.toLowerCase()), required: !!(e.required || e.getAttribute('aria-required') === 'true'), filled: filled});
    }
  }

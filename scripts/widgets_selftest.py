@@ -16,6 +16,10 @@ HTML = """<!doctype html><title>WIDGETS</title><body>
 <br><input id=pv role=combobox aria-label="Province" onclick="if(!document.getElementById('lb2')){const u=document.createElement('ul'); u.id='lb2'; u.setAttribute('role','listbox');
   for (const t of ['AB','BC','ON']) { const li=document.createElement('li'); li.setAttribute('role','option'); li.textContent=t; li.onclick=()=>{document.getElementById('pv').value=t; u.remove();}; u.appendChild(li);} document.body.appendChild(u);}">
 <br><button id=dd2 aria-haspopup=listbox aria-label="Never Opens Select One">Select One</button>
+<div class="select__control"><div class="select__single-value">Bachelor's Degree</div><input id=dg role=combobox aria-label="Degree" value=""></div>
+<fieldset><legend>Worked at Fortive?</legend><label><input type=radio name=q1 id=a1 style="position:absolute;opacity:0;width:0;height:0">Yes</label><label><input type=radio name=q1 id=a2 style="position:absolute;opacity:0;width:0;height:0">No</label></fieldset>
+<fieldset><legend>Need visa?</legend><label><input type=radio name=q2 id=b1 style="position:absolute;opacity:0;width:0;height:0">Yes</label><label><input type=radio name=q2 id=b2 style="position:absolute;opacity:0;width:0;height:0">No</label></fieldset>
+<div role=radio aria-checked=false id=cr onclick="this.setAttribute('aria-checked','true')" tabindex=0>Custom Yes</div>
 <iframe id=fr srcdoc="<input type=file id=f>" style="width:300px;height:60px"></iframe>
 <script>const r=document.getElementById('host').attachShadow({mode:'open'});
 r.innerHTML='<label>Given name <input id=gn type=text></label> <button id=nx onclick="this.dataset.hit=1">Continue</button>';</script>
@@ -47,9 +51,18 @@ try:
     check('Oracle-style combobox with codes only: alternative "BC" matched', rc == 0 and ws.eval("document.getElementById('pv').value") == 'BC', o)
     rc, o = run('dropdown', *tab, '--label', 'Never Opens', '--value', 'Anything')
     check('a dropdown that never opens fails loudly with a hint', rc == 1 and 'did not change' in o, o)
+    rc, o = run('dropdown', *tab, '--label', 'Degree', '--value', "Bachelors|Bachelor's")
+    check('react-select already holding the value is left alone (value lives outside the input)', rc == 0 and 'already set' in o, o)
+    rc, o = run('check', *tab, '--label', 'No', '--near', 'Fortive')
+    check('radio with hidden input: label clicked, right question chosen', rc == 0 and ws.eval("document.getElementById('a2').checked && !document.getElementById('b2').checked"), o)
+    rc, o = run('check', *tab, '--label', 'No', '--near', 'visa')
+    check('second Yes/No group picked by --near', rc == 0 and ws.eval("document.getElementById('b2').checked && document.getElementById('a2').checked"), o)
     run('activate', *tab); time.sleep(0.5)
     dom = subprocess.run([sys.executable, os.path.join(HERE, 'cdp_dom.py')], capture_output=True, text=True).stdout
     check('inspector lists shadow-root fields and dropdown triggers', 'Given name' in dom and 'dropdown' in dom, dom[-400:])
+    import re as _re
+    m = _re.search(r'\n  Degree \|[^\n]*', dom)
+    check('inspector reports the react-select Degree as filled', m and m.group(0).strip().endswith('True'), m.group(0) if m else dom[-300:])
     rc, o = run('upload', *tab, '--sel', 'input[type=file]', '--file', tmp.name)
     check('upload reaches a file input inside a same-origin iframe', rc == 0 and '1 file' in o, o)
 finally:

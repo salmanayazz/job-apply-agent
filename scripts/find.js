@@ -58,7 +58,18 @@
       }
     }
   }
-  cands = cands.filter(c => vis(c[0]) || spec.hidden_ok);
+  // Custom radios/checkboxes (Oracle, Workday, many ATSs) hide the real input and show its label: accept those, click the label.
+  const proxyOf = e => (/^(radio|checkbox)$/.test(e.type || '') && !vis(e) && e.labels) ? ([...e.labels].find(vis) || null) : null;
+  cands = cands.filter(c => vis(c[0]) || spec.hidden_ok || proxyOf(c[0]));
+  // --near "question text": keep only controls whose surrounding question/group contains that text (several Yes/No radios share the label 'No').
+  if (spec.near) {
+    const nw = norm(spec.near);
+    const depthOf = e => { let c = e; for (let i = 0; i < 7 && c; i++, c = c.parentElement) {
+      const t = norm(c.innerText); if (t.length > 1500) return 99; if (t.includes(nw)) return i; } return 99; };
+    const dd = cands.map(c => depthOf(c[0])); const m = Math.min(...dd);   // the tightest group that mentions the question wins
+    const near = m < 99 ? cands.filter((c, i) => dd[i] === m) : [];
+    if (near.length) cands = near;
+  }
   // If a popup or modal dialog is open, only its own controls count (the page behind it is not clickable).
   const dlgs = [...document.querySelectorAll('[role=dialog],[aria-modal=true]')].filter(d => { const r = d.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
   if (dlgs.length) { const inside = cands.filter(c => dlgs.some(d => d.contains(c[0]))); if (inside.length) cands = inside; }
@@ -66,19 +77,21 @@
   if (!cands.length) return {found: false, count: 0};
   const best = cands.filter(c => c[1] === cands[0][1]);
   const el = (best[spec.nth] || best[0])[0];
-  el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
-  const r = el.getBoundingClientRect();
+  const geo = proxyOf(el) || el;
+  geo.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
+  const r = geo.getBoundingClientRect();
   const lx = r.left + r.width / 2, ly = r.top + r.height / 2;
   const off = frameOffset(el.ownerDocument);
   const x = Math.round(off[0] + lx), y = Math.round(off[1] + ly);
   const rootN = el.getRootNode();
   const top = (rootN.elementFromPoint ? rootN : el.ownerDocument).elementFromPoint(lx, ly);
+  const topOk = t => !!t && (geo === el ? (el.contains(t) || t.contains(el)) : (geo.contains(t) || t.contains(geo) || el.contains(t)));
   // Workday (and some others) lay a transparent overlay such as data-automation-id=click_filter over their buttons on
   // purpose: the overlay is what receives the click. A real mouse click at this point is correct, so it is not 'covered'.
   const sameControl = t => !!t && t !== el && (t.getAttribute('data-automation-id') === 'click_filter' ||
     (t.parentElement === el.parentElement && norm(t.getAttribute('aria-label')) !== '' && norm(t.getAttribute('aria-label')) === norm(label(el))));
   const overlay = sameControl(top);
-  const covered = !!top && !overlay && !(el.contains(top) || top.contains(el));
+  const covered = !!top && !overlay && !topOk(top);
   window.__act = el;
   return {found: true, count: best.length, tag: el.tagName.toLowerCase(), type: el.type || '',
           in_iframe: el.ownerDocument !== document,
