@@ -22,7 +22,9 @@ HTML = """<!doctype html><title>WD TEST</title>
 <h2>Sign In</h2>
 <div><input id=input-4 data-automation-id=email type=text style="display:block"></div>
 <div><input id=input-5 data-automation-id=password type=password style="display:block"></div>
-<input name=website data-automation-id=beecatcher type=text style="display:block"></div>"""
+<input name=website data-automation-id=beecatcher type=text style="display:block">
+<div style="position:relative;width:120px;height:36px"><button id=sib data-automation-id=signInSubmitButton style="width:120px;height:36px" onclick="this.dataset.hit=1">Sign In</button>
+<div data-automation-id=click_filter role=button aria-label="Sign In" tabindex=0 style="position:absolute;inset:0" onclick="document.getElementById('sib').dataset.hit='overlay'"></div></div></div>"""
 t = json.loads(A.http('/json/new?data:text/html;charset=utf-8,' + urllib.parse.quote(HTML), 'PUT'))
 time.sleep(1.5)
 idx = [i for i, x in enumerate(A.pages()) if x['id'] == t['id']][0]
@@ -50,7 +52,13 @@ try:
     check('asking for the trap field by name is refused', 'no visible element' in o3 and js("[...document.querySelectorAll('[data-automation-id=beecatcher]')].map(e => e.value).join('')") == '', o3[-120:])
     dom = subprocess.run([sys.executable, os.path.join(HERE, 'cdp_dom.py')], capture_output=True, text=True).stdout
     check('inspector labels unlabeled fields and flags the trap', 'TRAP FIELD' in dom and 'email' in dom and '[in popup]' in dom, dom[-300:])
-    check('no password in tool output', 'PW_' not in o1 + o2 + o3)
+    o4 = run('click', '--tab', str(idx), '--label', 'password')
+    o5 = run('click', '--tab', str(idx), '--sel', '[role=dialog] input[type=password]')
+    check('clicking a filled password field does not echo its value', 'PW_' not in o4 + o5, (o4 + o5)[-200:])
+    o6 = run('click', '--tab', str(idx), '--text', 'Sign In', '--nth', '0')
+    check('Workday click_filter overlay is not reported as covering the Sign In button', 'WARNING: another element covers' not in o6, o6[-200:])
+    check('the click reached the Workday overlay', js("document.getElementById('sib').dataset.hit") in ('overlay', '1'), o6[-200:])
+    check('no password in tool output', 'PW_' not in o1 + o2 + o3 + o4 + o5 + o6)
 finally:
     try: A.http('/json/close/' + t['id'])
     except Exception: pass

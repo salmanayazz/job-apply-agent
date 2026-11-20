@@ -35,7 +35,8 @@
    const off = frameOffset(D);
    for (const e of D.querySelectorAll(SEL)) {
      if (seen.has(e) || !vis(e)) continue;
-     const t = (e.innerText || e.value || e.getAttribute('aria-label') || e.title || '').trim().replace(/\s+/g, ' ').slice(0, 80);
+     const isField = e.tagName === 'INPUT' && !/^(submit|button|reset)$/i.test(e.type || '') || e.tagName === 'TEXTAREA' || e.tagName === 'SELECT';
+     const t = ((isField ? '' : (e.innerText || e.value)) || e.getAttribute('aria-label') || e.title || '').trim().replace(/\s+/g, ' ').slice(0, 80);
      if (!t) continue;
      const href = (e.href || '').slice(0, 110);
      const k = t + '|' + href + '|' + e.tagName + '|' + inFrame;

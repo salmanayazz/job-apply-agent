@@ -273,6 +273,8 @@ def cmd_click(args):
             print('WARNING: element is disabled')
         if info['covered']:
             print('WARNING: another element covers that point: %s' % info['covered_by'])
+        if info.get('overlay'):
+            print('note: a click overlay (for example Workday click_filter) sits on this control; that is normal and the click goes to it')
     if args.force and not args.xy:
         ws.eval("(() => { const e = window.__act; if (e) e.click(); return 1; })()")
         print('forced element.click() (script click, not a real mouse event)')
