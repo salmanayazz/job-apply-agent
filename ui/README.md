@@ -22,7 +22,7 @@ python3 ui/review.py serve [--port 8765]      # web UI for the human
 
 ### Recommended workflow
 1. `list --verdict unreviewed` (or `next-unreviewed`).
-2. If `has_page` is false: `snapshot <id>` (start Chrome with `scripts/start_agent_chrome.sh` first).
+2. If `has_page` is false: `snapshot <id>` (start the agent browser with `scripts/start_agent_browser.sh` first).
    If the page needs a login or shows a captcha, navigate there with `scripts/cdp_act.py`, then
    `snapshot <id> --no-navigate`.
 3. If `has_resume` is false: `attach-resume <id>`.

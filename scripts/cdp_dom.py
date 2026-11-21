@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""READ-ONLY DOM inspector for the agent Chrome (see browser.py). It never clicks, types, scrolls or navigates.
+"""READ-ONLY DOM inspector for the agent browser (see browser.py). It never clicks, types, scrolls or navigates.
 
 Usage:
-  cdp_dom.py [--tab N]  report on the visible tab (or tab N / tab id): url, title, scroll state, EVERY visible clickable
+  cdp_dom.py [--tab N]  report on the active tab (or tab N / tab id): url, title, scroll state, EVERY visible clickable
                         element (links, buttons, custom button elements; no keyword filter, YOU decide which one is the
                         apply or next control), form fields
   cdp_dom.py --text [--text-limit N]   also print the page text (eligibility wording, confirmation or error messages),

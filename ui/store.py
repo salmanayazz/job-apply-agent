@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 import time
 import base64
 
@@ -245,7 +246,7 @@ def save_page(aid, page_html):
 
 
 def snapshot(aid, html_file=None, tab=None, navigate=True):
-    """Capture the job page of application `aid`. Either from an HTML/MHTML file or from the agent Chrome (CDP)."""
+    """Capture the job page of application `aid`. Either from an HTML/MHTML file or from the agent browser (scripts/page_capture.py)."""
     m = _load(aid)
     if html_file:
         with open(os.path.expanduser(html_file), 'rb') as f:
@@ -255,25 +256,17 @@ def snapshot(aid, html_file=None, tab=None, navigate=True):
         return save_page(aid, raw.decode('utf-8', 'replace'))
     sys.path.insert(0, SCRIPTS)
     import browser
-    if not browser.targets():
-        raise Err('Chrome has no tabs (is the agent Chrome running on :9222? scripts/start_agent_chrome.sh)')
-    with browser.session() as sess:
-        _, page = sess.pick(tab if tab is not None else 0)
-        if navigate:
-            try:
-                page.goto(m['url'], wait_until='load', timeout=25000)
-            except browser.PWTimeout:
-                pass
-            time.sleep(2)
-        # scroll to trigger lazy content, then back
-        try:
-            page.evaluate('() => window.scrollTo(0, document.body.scrollHeight)')
-            time.sleep(1)
-            page.evaluate('() => window.scrollTo(0, 0)')
-        except Exception:
-            pass
-        r = browser.cdp(page).send('Page.captureSnapshot', {'format': 'mhtml'})
-    return save_page(aid, mhtml_to_html(r['data'].encode('utf-8', 'surrogateescape')))
+    fd, out = tempfile.mkstemp(suffix='.html')
+    os.close(fd)
+    try:
+        argv = ['--out', out, '--tab', str(tab if tab is not None else 0)] + (['--url', m['url']] if navigate else [])
+        code, msg = browser.dispatch('page_capture', argv)  # runs in the browser daemon (scripts/page_capture.py)
+        if code != 0:
+            raise Err('capture from the agent browser failed: %s' % msg.strip()[-300:])
+        with open(out, encoding='utf-8') as f:
+            return save_page(aid, f.read())
+    finally:
+        os.unlink(out)
 
 
 def next_unreviewed():

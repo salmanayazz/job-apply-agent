@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Workday-style form test on a throwaway page: no labels (data-automation-id only), a honeypot field,
 a hidden copy of the form behind a popup dialog, and the click_filter overlay. Uses a temp secrets folder
-with FAKE values and its own headless Chrome (see selftest_lib.py)."""
+with FAKE values and its own headless Firefox (see selftest_lib.py)."""
 import os
 import shutil
 import sys

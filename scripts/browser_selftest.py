@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Self test for the persistent browser connection (browser.py daemon): speed, a tab stuck loading does not
-block other tabs, dialogs opened between commands, source changes, Chrome restarts, the direct fallback.
-Own headless Chrome by default (see selftest_lib.py)."""
+"""Self test for the browser daemon (browser.py): speed, a tab stuck loading does not block other tabs, dialogs
+opened between commands, a tab a page opens becomes the active tab, source changes reload without losing tabs,
+Firefox restarts. Own headless Firefox by default (see selftest_lib.py)."""
 import http.server
 import os
 import subprocess
@@ -38,6 +38,7 @@ try:
     tab = T.open(PAGE)
     rc, o = tab.act('wait', '--seconds', '0')  # starts the daemon
     T.check('first command starts the daemon', rc == 0, o)
+    time.sleep(15)  # a freshly started Firefox keeps a one-CPU VM busy for ~15 s; measure the steady state
     t0 = time.time()
     for _ in range(5):
         tab.act('wait', '--seconds', '0')
@@ -61,28 +62,53 @@ try:
     rc, o = tab.act('wait', '--seconds', '0')
     T.check('a dialog opened between commands is answered and reported', rc == 0 and 'DIALOG (opened between commands)' in o and 'LEFT' in o, o)
 
-    # the daemon restarts itself when its code changes
+    # a tab the page opens becomes the active tab; closing it makes the previous one active again
+    tab.js("(document.body.insertAdjacentHTML('beforeend', '<a id=pop target=_blank href=\\'about:blank#popup\\'>Pop</a>'), 1)")
+    n0 = T.page_count()
+    rc, o = tab.act('click', '--sel', '#pop')
+    time.sleep(1)
+    rc, o = tab.act('tabs')
+    active = [l for l in o.splitlines() if '| active |' in l]
+    T.check('a tab opened by the page becomes the active tab', T.page_count() == n0 + 1 and active and '#popup' in active[0], o)
+    pid = active[0].split('|')[1].strip() if active else ''
+    T.tabs.append(pid)
+    rc, o = tab.act('close', '--tab', pid)
+    rc, o = tab.act('tabs')
+    T.check('closing the active tab makes the last remaining tab active', rc == 0 and len([l for l in o.splitlines() if '| active |' in l]) == 1 and pid not in o, o)
+
+    # a page with a leave-page handler still closes (no dialog blocks it), and closing every tab leaves one blank tab
+    n0 = T.page_count()
+    u = T.open('<title>UNLOAD</title><script>addEventListener("beforeunload", e => { e.preventDefault(); e.returnValue = "x"; })</script><input id=i>')
+    u.act('type', '--sel', '#i', '--value', 'dirty')  # user activation arms beforeunload
+    rc, o = u.act('close', '--tab', u.id)
+    T.check('a page with a leave-page handler closes', rc == 0 and T.page_count() == n0, o)
+
+    # a code change is reloaded in the daemon: the browser and its tabs stay
     f = os.path.join(HERE, 'find.js')
     st = os.stat(f)
     os.utime(f, (st.st_atime, st.st_mtime + 1))
     try:
+        n0 = T.page_count()
         rc, o = tab.act('click', '--text', 'Go')
-        T.check('after a source change the next command still works (fresh daemon)', rc == 0, o)
+        T.check('after a source change the next command works and no tab was lost', rc == 0 and T.page_count() == n0, o)
     finally:
         os.utime(f, (st.st_atime, st.st_mtime))
 
-    # Chrome restarts: the daemon reconnects
-    T.restart_chrome()
+    # Firefox dies: the next command starts it again and says so
+    T.restart_browser()
     tab2 = T.open(PAGE)
     rc, o = tab2.act('click', '--text', 'Go')
-    T.check('after Chrome restarts the daemon reconnects', rc == 0 and tab2.js('document.title') == 'HIT', o)
+    T.check('after Firefox dies the next command starts it again', rc == 0 and tab2.js('document.title') == 'HIT', o)
 
-    # direct mode (no daemon)
-    p = subprocess.run([sys.executable, os.path.join(HERE, 'cdp_act.py'), 'tabs'], capture_output=True, text=True,
-                       env=dict(T.env, JOB_APPS_NO_DAEMON='1'), timeout=60)
-    T.check('JOB_APPS_NO_DAEMON=1 connects directly', p.returncode == 0 and 'MAIN' in p.stdout + p.stderr, p.stdout + p.stderr)
+    rc, o = tab2.act('tabs')
+    for line in o.splitlines():
+        if '|' in line:
+            tab2.act('close', '--tab', line.split('|')[1].strip())
+    rc, o = tab2.act('tabs')
+    T.check('closing every tab leaves one blank tab and the browser up', rc == 0 and len([l for l in o.splitlines() if '|' in l]) == 1, o)
+
     p = subprocess.run([sys.executable, os.path.join(HERE, 'browser.py'), 'status'], capture_output=True, text=True, env=T.env)
-    T.check('browser.py status reports the daemon', 'running' in p.stdout, p.stdout)
+    T.check('browser.py status reports the daemon and Firefox', 'Firefox running' in p.stdout, p.stdout)
 finally:
     slow.shutdown()
     T.finish()

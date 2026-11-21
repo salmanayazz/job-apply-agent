@@ -1,22 +1,37 @@
 #!/usr/bin/env python3
-"""The one place that talks to the agent Chrome: Playwright attached over CDP to the Chrome that
-start_agent_chrome.sh runs (127.0.0.1:9222; CDP_PORT overrides it, which the selftests use for a
-throwaway headless Chrome). Playwright only ever disconnects: it never closes Chrome or other tabs.
+"""The one place that talks to the agent browser: a patched Firefox driven by invisible_playwright
+(https://github.com/oss-invisible/playwright; Playwright's API, Firefox engine with an in-engine fingerprint).
 
-Persistent connection. Attaching to Chrome waits on every tab, so a tab stuck in a slow navigation or showing
-a dialog would stall a fresh connection. The browser commands (cdp_act.py, cdp_dom.py, simplify_autofill.py)
-therefore run inside one long-lived process per Chrome port ("the daemon", `browser.py serve`), which stays
-attached, answers dialogs as they appear, and runs one command at a time. The command scripts start it on
-first use; it exits after IDLE_S without requests, when one of its source files changes (the next command
-starts a fresh one), or with `browser.py stop`. It reconnects if Chrome restarts. If it cannot be started,
-commands connect directly instead (JOB_APPS_NO_DAEMON=1 forces that).
+The browser lives inside the daemon. invisible_playwright drives Firefox over a pipe owned by the process that
+launched it, so nothing can attach to a running Firefox from outside. One long-lived process per browser
+instance ("the daemon", `browser.py serve`) therefore launches Firefox on the agent's VNC display with the
+persistent profile (PROFILE: sign-ins, cookies, the Simplify add-on), keeps it, answers dialogs as they appear,
+and runs one command at a time for the command scripts (cdp_act.py, cdp_dom.py, simplify_autofill.py,
+page_capture.py, discord_parse.py --browser). The first command starts it; it runs until `browser.py stop`.
+If Firefox dies or its window is closed, the next command starts it again (tabs from before are gone, the
+profile and its sign-ins stay).
 
-Setup (once): see AGENTS.md (uv venv job-apps/.venv + playwright). Plain `python3 script.py` works:
-this module adds the venv's site-packages to sys.path when playwright is not importable otherwise.
+Code edits: when a command script or a module it imports changes, the daemon reloads it before the next
+command, so Firefox and its tabs survive. A change to browser.py itself needs `browser.py restart`, which
+restarts Firefox (the next command says so).
 
-  browser.py serve | stop | status
+Tabs: the daemon gives every tab an id (t1, t2, ...) that stays fixed while the daemon runs; the index is the
+tab's place in `cdp_act.py tabs`. Firefox under automation reports every tab as visible, so the daemon keeps
+track of the ACTIVE tab instead: the newest tab (including one a page opened), or the one last activated. It is
+what a command acts on when no --tab is given.
+
+Environment: JOB_APPS_BROWSER (instance name, default agent), JOB_APPS_PROFILE (default ~/firefox-agent),
+JOB_APPS_DISPLAY (default :2), JOB_APPS_SCREEN (default 1280x800, the VNC desktop), JOB_APPS_HEADLESS=1 (no
+window at all; the selftests), JOB_APPS_HUMANIZE (seconds a pointer movement may take, default 0.6; 0 = jump).
+
+Setup (once): see AGENTS.md (uv venv job-apps/.venv + invisible-playwright), then `browser.py setup`, which
+downloads the Firefox engine and puts the Simplify add-on into the profile. Plain `python3 script.py` works:
+this module adds the venv's site-packages to sys.path when invisible_playwright is not importable otherwise.
+
+  browser.py setup | serve | stop | restart | status
 """
 import contextlib
+import hashlib
 import importlib
 import io
 import json
@@ -25,6 +40,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 
@@ -33,7 +49,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 def _bootstrap():
     try:
-        import playwright  # noqa: F401
+        import invisible_playwright  # noqa: F401
         return
     except ImportError:
         pass
@@ -46,31 +62,39 @@ def _bootstrap():
 
 
 _bootstrap()
-try:
-    from playwright.sync_api import sync_playwright, Error as PWError, TimeoutError as PWTimeout  # noqa: E402,F401 (PWError is re-exported)
-except ImportError:
-    sys.exit('ERROR: playwright is not installed. Run: ~/.local/bin/uv venv ~/job-apps/.venv --python /usr/bin/python3 '
-             '&& ~/.local/bin/uv pip install --python ~/job-apps/.venv/bin/python -r ~/job-apps/requirements.txt')
 
-PORT = int(os.environ.get('CDP_PORT', '9222'))
+
+def __getattr__(name):
+    """browser.PWError / browser.PWTimeout, imported on first use: only the daemon touches the browser, so the
+    command processes (one per tool call) skip loading the package."""
+    if name in ('PWError', 'PWTimeout'):
+        try:
+            from invisible_playwright.sync_api import Error, TimeoutError
+        except ImportError:
+            sys.exit('ERROR: invisible_playwright is not installed. Run: ~/.local/bin/uv venv ~/job-apps/.venv --python /usr/bin/python3 '
+                     '&& ~/.local/bin/uv pip install --python ~/job-apps/.venv/bin/python -r ~/job-apps/requirements.txt')
+        globals().update(PWError=Error, PWTimeout=TimeoutError)
+        return globals()[name]
+    raise AttributeError(name)
+
+NAME = os.environ.get('JOB_APPS_BROWSER', 'agent')
+PROFILE = os.path.expanduser(os.environ.get('JOB_APPS_PROFILE', '~/firefox-agent'))
+DISPLAY = os.environ.get('JOB_APPS_DISPLAY', ':2')
+HEADLESS = os.environ.get('JOB_APPS_HEADLESS') == '1'
+HUMANIZE = float(os.environ.get('JOB_APPS_HUMANIZE', '0.6'))
+SCREEN = tuple(int(x) for x in os.environ.get('JOB_APPS_SCREEN', '1280x800').lower().split('x'))
 RUN_DIR = os.path.expanduser('~/.cache/job-apps')
-IDLE_S = 3 * 3600
-SOURCES = ('browser.py', 'cdp_act.py', 'cdp_dom.py', 'simplify_autofill.py', 'find.js', 'dom.js', 'creds.py', 'metrics.py', 'answers.py')
-
-
-def http(path, method='GET'):
-    req = urllib.request.Request('http://127.0.0.1:%d%s' % (PORT, path), method=method)
-    return urllib.request.urlopen(req, timeout=10).read().decode('utf-8', 'replace')
-
-
-def targets():
-    """Page targets as Chrome lists them (/json/list order); this order defines tab indexes."""
-    return [t for t in json.loads(http('/json/list')) if t.get('type') == 'page']
-
-
-def new_tab(url):
-    """Open url in a new tab of the current window (never a new window). Returns the target dict."""
-    return json.loads(http('/json/new?' + url, 'PUT'))
+# Modules the daemon reloads when their file changes (browser.py itself needs `browser.py restart`).
+RELOADABLE = ('cdp_act', 'cdp_dom', 'simplify_autofill', 'page_capture', 'discord_parse', 'selftest_lib',
+              'creds', 'metrics', 'answers')
+SOURCES = tuple(m + '.py' for m in RELOADABLE) + ('find.js', 'dom.js')
+# Add-ons the profile needs (addons.mozilla.org slug). Firefox keeps them updated itself once installed.
+ADDONS = ('simplify-jobs',)
+PREFS = {
+    # add-ons placed in the profile's extensions/ folder (browser.py setup) are enabled without a prompt
+    'extensions.autoDisableScopes': 0,
+    'extensions.enabledScopes': 15,
+}
 
 
 def short(e):
@@ -83,29 +107,60 @@ def host_of(url):
     return url.split('/')[2].split(':')[0] if '//' in (url or '') else ''
 
 
+def host_timezone():
+    try:
+        return os.path.realpath('/etc/localtime').split('/zoneinfo/', 1)[1]
+    except (IndexError, OSError):
+        return ''
+
+
 class Session:
-    def __init__(self, connect_timeout=15000):
-        self.pw = sync_playwright().start()
-        try:
-            self.browser = self.pw.chromium.connect_over_cdp('http://127.0.0.1:%d' % PORT, timeout=connect_timeout)
-        except PWTimeout:
-            self.pw.stop()
-            # Attaching waits on every tab: one still committing a navigation, or showing a browser dialog, stalls it.
-            raise RuntimeError('Chrome did not answer within %d s. A tab is probably stuck loading or showing a browser '
-                               'dialog (alert, confirm or leave-page). Wait and retry; `cdp_act.py tabs` and `close --tab N` '
-                               'still work; a dialog can be answered over VNC. Open tabs: %s'
-                               % (connect_timeout // 1000, '; '.join('%s (%s)' % (t['title'][:40], host_of(t['url'])) for t in targets())))
-        except Exception:
-            self.pw.stop()
-            raise
+    """Firefox launched with the persistent profile, plus tab bookkeeping. Lives in the daemon."""
+
+    def __init__(self):
+        from invisible_playwright import InvisiblePlaywright
+        os.makedirs(PROFILE, exist_ok=True)
+        if HEADLESS:
+            os.environ['INVPW_TRUE_HEADLESS'] = '1'
+        else:
+            os.environ['DISPLAY'] = DISPLAY
+        w, h = SCREEN
+        self.ip = InvisiblePlaywright(
+            profile_dir=PROFILE, headless=HEADLESS, humanize=HUMANIZE if HUMANIZE > 0 else False,
+            locale='en-US', timezone=host_timezone(), extra_prefs=PREFS,
+            pin={'screen.width': w, 'screen.height': h})
+        self.ctx = self.ip.__enter__()
+        self.closed = False
         self.in_command = False
         self.pending = []   # dialogs answered while no command was running
-        self.ids = {}       # Page -> target id
-        self._cdp = None
-        for ctx in self.browser.contexts:
-            # context-level, so a dialog that a new tab opens before Playwright reports the tab is not missed
-            # (with no listener Playwright would dismiss it silently)
-            ctx.on('dialog', self._dialog)
+        self.ids = {}       # Page -> tab id
+        self.n = 0
+        self.active = None
+        self.ctx.on('page', self._on_page)
+        self.ctx.on('close', self._on_close)
+        # context-level, so a dialog that a new tab opens before it is reported is not missed
+        # (with no listener Playwright would dismiss it silently)
+        self.ctx.on('dialog', self._dialog)
+        for p in self.ctx.pages:
+            self._on_page(p)
+        self.ensure_page()
+
+    def _on_close(self, *_):
+        self.closed = True
+
+    def _on_page(self, p):
+        if p in self.ids:
+            return
+        self.n += 1
+        self.ids[p] = 't%d' % self.n
+        self.active = p  # a new tab (opened by us or by a page) comes to the front, as in a normal browser
+        p.on('close', lambda *_: self._page_closed(p))
+
+    def _page_closed(self, p):
+        self.ids.pop(p, None)
+        if self.active is p:
+            rest = [q for q in self.pages() if q is not p]
+            self.active = rest[-1] if rest else None
 
     def _dialog(self, d):
         # Without a handler Playwright would dismiss every dialog silently. Accept alert/confirm/beforeunload
@@ -135,89 +190,96 @@ class Session:
         self.in_command = False
 
     def alive(self):
+        if self.closed:
+            return False
         try:
-            return self.browser.is_connected()
+            self.ctx.cookies('https://example.invalid')  # a cheap round trip to the engine
+            return True
         except Exception:
             return False
 
     def pump(self, ms=100):
-        """Let Playwright run for ms while no command runs. It must keep running: it holds every new tab paused
-        until it has set the tab up, and it answers dialogs, both only while its event loop turns."""
+        """Let Playwright run for ms while no command runs: events (new tabs, dialogs) are handled only while its
+        loop turns."""
         for p in self.pages()[:1]:
             try:
                 p.wait_for_timeout(ms)
                 return
             except Exception:
                 pass
-        try:  # no tab to wait on: a browser-level round trip also turns the loop
-            if self._cdp is None:
-                self._cdp = self.browser.new_browser_cdp_session()
-            self._cdp.send('Browser.getVersion')
-        except Exception:
-            self._cdp = None
         time.sleep(ms / 1000.0)
 
     def pages(self):
-        return [p for c in self.browser.contexts for p in c.pages]
+        try:
+            return list(self.ctx.pages)
+        except Exception:
+            return []
 
-    def target_id(self, p):
-        tid = self.ids.get(p)
-        if tid is None:
-            s = p.context.new_cdp_session(p)
-            try:
-                tid = s.send('Target.getTargetInfo')['targetInfo']['targetId']
-            finally:
-                s.detach()
-            self.ids[p] = tid
-        return tid
+    def ensure_page(self):
+        """Keep one tab open: Firefox closes its window with its last tab."""
+        if not self.pages():
+            self.ctx.new_page()
+
+    def tab_id(self, p):
+        if p not in self.ids:
+            self._on_page(p)
+        return self.ids[p]
+
+    def info(self, p):
+        try:
+            title = p.title()
+        except Exception:
+            title = '(loading)'
+        return {'id': self.tab_id(p), 'url': p.url, 'title': title or '', 'active': p is self.active}
 
     def tabs(self):
-        """[(target dict, Page or None)] in /json/list order. None = Playwright has not attached it yet (still loading)."""
-        by_id = {}
-        for p in self.pages():
-            try:
-                by_id[self.target_id(p)] = p
-            except Exception:
-                pass
-        return [(t, by_id.get(t['id'])) for t in targets()]
+        """[(info dict, Page)] in tab order. info: id, url, title, active."""
+        self.ensure_page()
+        return [(self.info(p), p) for p in self.pages()]
 
     def pick(self, tab=None):
-        """(target, page): --tab N (index from `tabs`) or a tab id; default the visible tab."""
-        end = time.time() + 10
-        while True:
-            ts = self.tabs()
-            if not ts:
-                raise RuntimeError('no tabs open')
-            if tab is None or str(tab) == '':
-                live = [(t, p) for t, p in ts if p is not None]
-                for t, p in live:
-                    try:
-                        if p.evaluate('document.visibilityState') == 'visible':
-                            return t, p
-                    except Exception:
-                        continue
-                if live:
-                    return live[0]
-                hit = None
-            else:
-                s = str(tab)
-                if s.isdigit():
-                    if int(s) >= len(ts):
-                        raise RuntimeError('no tab %s (there are %d)' % (s, len(ts)))
-                    hit = ts[int(s)]
-                else:
-                    hit = next((x for x in ts if x[0]['id'] == s), None)
-                    if hit is None:
-                        raise RuntimeError('no tab with id %s' % s)
-                if hit[1] is not None:
-                    return hit
-            if time.time() > end:
-                raise RuntimeError('the tab is still loading and cannot be used yet (%s); wait and retry' % ((hit or ts[0])[0]['url'][:100]))
-            self.pump(300)
+        """(info, page): --tab N (index from `tabs`) or a tab id; default the active tab."""
+        self.ensure_page()
+        ps = self.pages()
+        if tab is None or str(tab) == '':
+            p = self.active if self.active in ps else ps[-1]
+            self.active = p
+            return self.info(p), p
+        s = str(tab)
+        if s.isdigit():
+            if int(s) >= len(ps):
+                raise RuntimeError('no tab %s (there are %d; see cdp_act.py tabs)' % (s, len(ps)))
+            p = ps[int(s)]
+        else:
+            p = next((q for q in ps if self.ids.get(q) == s), None)
+            if p is None:
+                raise RuntimeError('no tab with id %s (see cdp_act.py tabs)' % s)
+        return self.info(p), p
+
+    def new_tab(self, url, wait='commit', timeout=15000):
+        """Open url in a new tab and make it the active one. Returns the Page."""
+        from invisible_playwright.sync_api import TimeoutError as PWTimeout
+        p = self.ctx.new_page()
+        self._on_page(p)
+        self.active = p
+        try:
+            p.goto(url, wait_until=wait, timeout=timeout)
+        except PWTimeout:
+            pass
+        return p
+
+    def activate(self, p):
+        p.bring_to_front()
+        self.active = p
+
+    def close_tab(self, p):
+        p.close()
+        self._page_closed(p)
+        self.ensure_page()
 
     def close(self):
         try:
-            self.pw.stop()  # disconnect only; Chrome and its tabs stay
+            self.ip.__exit__(None, None, None)  # closes Firefox; the profile keeps sign-ins and cookies
         except Exception:
             pass
 
@@ -227,22 +289,6 @@ def main_for(script):
     code, out = dispatch(script, sys.argv[1:])
     sys.stdout.write(out)
     sys.exit(code)
-
-
-@contextlib.contextmanager
-def session():
-    """A direct, short-lived connection (ui/, discord_parse.py, selftests). Commands use the daemon instead."""
-    s = Session()
-    s.begin()
-    try:
-        yield s
-    finally:
-        s.close()
-
-
-def cdp(page):
-    """Raw CDP session for the page target (closed-shadow DOM pierce, MHTML snapshots)."""
-    return page.context.new_cdp_session(page)
 
 
 def expr(target, js):
@@ -256,20 +302,60 @@ def state_line(page):
                           ' h: document.documentElement.scrollHeight, v: innerHeight, r: document.readyState})')
         bottom = s['y'] + s['v'] >= s['h'] - 2
         return '-> %s | %s | scrollY=%d/%d at_bottom=%s ready=%s tabs=%d' % (
-            s['u'][:150], s['t'][:70], s['y'], s['h'], bottom, s['r'], len(targets()))
+            s['u'][:150], s['t'][:70], s['y'], s['h'], bottom, s['r'], len(page.context.pages))
     except Exception as e:
         return '-> (state unavailable: %s)' % short(e)
+
+
+# ---------------------------------------------------------------- setup
+
+def _amo(slug):
+    with urllib.request.urlopen('https://addons.mozilla.org/api/v5/addons/addon/%s/' % slug, timeout=30) as r:
+        d = json.load(r)
+    f = d['current_version']['file']
+    return d['guid'], f['url'], f['hash'], d['current_version']['version']
+
+
+def install_addons(force=False):
+    """Put each add-on in ADDONS into the profile's extensions/ folder (Firefox enables it on its next start and
+    updates it itself from then on). The file is checked against the sha256 addons.mozilla.org publishes."""
+    ext = os.path.join(PROFILE, 'extensions')
+    os.makedirs(ext, exist_ok=True)
+    for slug in ADDONS:
+        guid, url, want, ver = _amo(slug)
+        dest = os.path.join(ext, guid + '.xpi')
+        if os.path.exists(dest) and not force:
+            print('add-on %s already in the profile' % slug)
+            continue
+        with urllib.request.urlopen(url, timeout=120) as r:
+            data = r.read()
+        algo, _, digest = want.partition(':')
+        if hashlib.new(algo, data).hexdigest() != digest:
+            raise RuntimeError('add-on %s: download does not match the %s that addons.mozilla.org publishes' % (slug, algo))
+        fd, tmp = tempfile.mkstemp(dir=ext, suffix='.part')
+        with os.fdopen(fd, 'wb') as f:
+            f.write(data)
+        os.replace(tmp, dest)
+        print('installed add-on %s %s (restart the browser to load it: browser.py restart)' % (slug, ver))
+
+
+def setup(force=False):
+    p = subprocess.run([sys.executable, '-m', 'invisible_playwright', 'fetch'], capture_output=True, text=True)
+    print((p.stdout + p.stderr).strip().splitlines()[-1:] or ['engine fetch: no output'])
+    if p.returncode != 0:
+        raise RuntimeError('engine download failed:\n' + (p.stdout + p.stderr)[-1500:])
+    install_addons(force)
 
 
 # ---------------------------------------------------------------- daemon
 
 def _paths():
-    base = os.path.join(RUN_DIR, 'browser-%d' % PORT)
+    base = os.path.join(RUN_DIR, 'browser-%s' % NAME)
     return base + '.sock', base + '.pid', base + '.log'
 
 
-def _stamp():
-    return tuple(os.path.getmtime(os.path.join(HERE, f)) for f in SOURCES if os.path.exists(os.path.join(HERE, f)))
+def _stamp(files):
+    return tuple(os.path.getmtime(os.path.join(HERE, f)) if os.path.exists(os.path.join(HERE, f)) else 0 for f in files)
 
 
 def _run_script(sess, script, argv):
@@ -314,12 +400,12 @@ def serve():
     srv.setblocking(False)
     with open(pid_path, 'w') as f:
         f.write(str(os.getpid()))
-    stamp = _stamp()
+    self_stamp, stamp = _stamp(['browser.py']), _stamp(SOURCES)
     sys.path.insert(0, HERE)
-    sess, last, checked = None, time.time(), 0.0
-    print('%s serving CDP port %d on %s' % (time.strftime('%H:%M:%S'), PORT, sock_path), flush=True)
+    sess, checked, launched_before = None, 0.0, False
+    print('%s serving browser %s (profile %s) on %s' % (time.strftime('%H:%M:%S'), NAME, PROFILE, sock_path), flush=True)
     try:
-        while time.time() - last < IDLE_S:
+        while True:
             try:
                 conn, _ = srv.accept()
             except BlockingIOError:
@@ -329,12 +415,12 @@ def serve():
                 if time.time() - checked > 2:
                     checked = time.time()
                     if not sess.alive():
+                        print('%s Firefox is gone' % time.strftime('%H:%M:%S'), flush=True)
                         sess.close()
                         sess = None
                         continue
                 sess.pump()
                 continue
-            last = time.time()
             with conn:
                 conn.setblocking(True)
                 conn.settimeout(10)
@@ -345,10 +431,19 @@ def serve():
                 if req.get('op') == 'stop':
                     _send(conn, {'stopped': True})
                     return
-                if _stamp() != stamp:
-                    _send(conn, {'restart': True})
-                    print('%s sources changed; exiting so the next command starts fresh' % time.strftime('%H:%M:%S'), flush=True)
-                    return
+                if req.get('op') == 'status':
+                    _send(conn, {'code': 0, 'out': 'Firefox %s, %d tab(s)\n' % (
+                        'running' if sess is not None and sess.alive() else 'not started', len(sess.pages()) if sess else 0)})
+                    continue
+                notes = ''
+                if _stamp(SOURCES) != stamp:
+                    stamp = _stamp(SOURCES)
+                    for m in RELOADABLE:
+                        sys.modules.pop(m, None)
+                    print('%s sources changed; command modules reloaded' % time.strftime('%H:%M:%S'), flush=True)
+                if _stamp(['browser.py']) != self_stamp:
+                    notes += ('note: browser.py changed since this browser daemon started; run `scripts/browser.py restart` '
+                              'to use the new code (restarts Firefox: open tabs close, sign-ins stay)\n')
                 if sess is None or not sess.alive():
                     if sess is not None:
                         sess.close()
@@ -356,11 +451,15 @@ def serve():
                         sess = Session()
                     except Exception as e:
                         sess = None
-                        _send(conn, {'code': 1, 'out': 'ERROR: %s\n' % short(e)})
+                        _send(conn, {'code': 1, 'out': notes + 'ERROR: Firefox did not start: %s\n' % short(e)})
                         continue
+                    print('%s Firefox started' % time.strftime('%H:%M:%S'), flush=True)
+                    if launched_before:
+                        notes += 'note: Firefox had stopped and was started again; tabs from before are gone (sign-ins stay)\n'
+                    launched_before = True
                 code, out = _run_script(sess, req['script'], req['argv'])
                 try:
-                    _send(conn, {'code': code, 'out': out})
+                    _send(conn, {'code': code, 'out': notes + out})
                 except OSError:
                     pass
                 print('%s %s %s -> %d' % (time.strftime('%H:%M:%S'), req['script'], (req['argv'] or [''])[0], code), flush=True)
@@ -426,14 +525,30 @@ def _request(req, timeout):
 
 
 def stop_daemon():
-    sock_path, pid_path, _ = _paths()
+    """Close Firefox cleanly and end the daemon. Returns False if it had to be killed (or none was running)."""
     try:
-        _request({'op': 'stop'}, 30)
+        _request({'op': 'stop'}, 60)
+        end = time.time() + 30
+        while os.path.exists(_paths()[0]) and time.time() < end:
+            time.sleep(0.2)
         return True
     except Exception:
         pass
     kill_daemon()
     return False
+
+
+def _profile_pids():
+    """Processes started with this profile (the Firefox the daemon launched), found by their command line."""
+    out = []
+    for pid in os.listdir('/proc'):
+        if pid.isdigit() and int(pid) != os.getpid():
+            try:
+                if PROFILE.encode() in open('/proc/%s/cmdline' % pid, 'rb').read().split(b'\0'):
+                    out.append(int(pid))
+            except OSError:
+                pass
+    return out
 
 
 def kill_daemon():
@@ -442,6 +557,11 @@ def kill_daemon():
         os.kill(int(open(pid_path).read().strip()), signal.SIGKILL)
     except Exception:
         pass
+    for pid in _profile_pids():  # the Firefox it owned, which would otherwise keep the profile locked
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
     for p in (sock_path, pid_path):
         try:
             os.unlink(p)
@@ -461,42 +581,29 @@ def _timeout_for(argv):
     return t
 
 
-def dispatch(script, argv):
-    """Entry point of the command scripts: run `script.run(sess, argv)` in the daemon (or directly).
+def dispatch(script, argv, timeout=None):
+    """Entry point of the command scripts: run `script.run(sess, argv)` in the daemon, starting it if needed.
     Returns (exit code, output). Notes about the daemon itself are printed straight away."""
-    if os.environ.get('JOB_APPS_NO_DAEMON') != '1':
-        timeout = _timeout_for(argv)
-        for attempt in range(3):
+    timeout = timeout or _timeout_for(argv)
+    for attempt in range(3):
+        try:
+            resp = _request({'script': script, 'argv': argv}, timeout)
+        except FileNotFoundError:
             try:
-                resp = _request({'script': script, 'argv': argv}, timeout)
-            except FileNotFoundError:
-                try:
-                    _start_daemon()
-                except Unavailable as e:
-                    print('note: %s; connecting directly' % e)
-                    break
-                continue
-            except socket.timeout:
-                kill_daemon()
-                return 1, 'ERROR: the command did not finish within %d s; the browser daemon was restarted. Retry the command.\n' % timeout
-            except (Unavailable, OSError, ValueError) as e:
-                kill_daemon()
-                print('note: browser daemon problem (%s); retrying' % e)
-                continue
-            if resp.get('restart'):
-                time.sleep(0.3)
-                continue
-            return resp['code'], resp['out']
-    # direct connection (no daemon)
-    sys.path.insert(0, HERE)
-    try:
-        sess = Session()
-    except Exception as e:
-        return 1, 'ERROR: %s\n' % short(e)
-    try:
-        return _run_script(sess, script, argv)
-    finally:
-        sess.close()
+                _start_daemon()
+            except Unavailable as e:
+                return 1, 'ERROR: %s\n' % e
+            continue
+        except socket.timeout:
+            kill_daemon()
+            return 1, ('ERROR: the command did not finish within %d s; the browser daemon and Firefox were restarted. '
+                       'Open tabs are gone: reopen the page and retry.\n' % timeout)
+        except (Unavailable, OSError, ValueError) as e:
+            kill_daemon()
+            print('note: browser daemon problem (%s); retrying' % e)
+            continue
+        return resp['code'], resp['out']
+    return 1, 'ERROR: the browser daemon could not be reached (log %s)\n' % _paths()[2]
 
 
 if __name__ == '__main__':
@@ -505,8 +612,19 @@ if __name__ == '__main__':
         serve()
     elif cmd == 'stop':
         print('stopped' if stop_daemon() else 'no daemon answered; killed any leftover')
+    elif cmd == 'restart':
+        stop_daemon()
+        code, out = dispatch('cdp_act', ['tabs'])
+        sys.stdout.write(out)
+        sys.exit(code)
+    elif cmd == 'setup':
+        setup(force='--force' in sys.argv)
     elif cmd == 'status':
         sp, pp, lp = _paths()
-        print('daemon for port %d: %s (log %s)' % (PORT, 'running' if os.path.exists(sp) else 'not running', lp))
+        try:
+            out = _request({'op': 'status'}, 10)['out'].strip()
+        except Exception:
+            out = 'not running'
+        print('browser daemon %s: %s (profile %s, log %s)' % (NAME, out if os.path.exists(sp) else 'not running', PROFILE, lp))
     else:
         print(__doc__)

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Drive the agent Chrome (127.0.0.1:9222) with Playwright attached over CDP (see browser.py).
+"""Drive the agent browser (the patched Firefox that browser.py's daemon runs; Playwright API).
 No VNC and no screen coordinates: elements are found in the DOM of every frame (cross-origin iframes and
 open shadow roots included) and clicked with real browser input after Playwright's visible/stable/enabled checks.
 
-Every command acts on the visible tab unless --tab N is given (N = index from `tabs`, or the tab id).
+Every command acts on the active tab unless --tab N is given (N = index from `tabs`, or the tab id). The active
+tab is the newest one (including a tab a page opened) or the one last activated.
 
-  tabs                                   list tabs (index, id, visible, title, url)
+  tabs                                   list tabs (index, id, active, title, url)
   new URL                                open URL in a new tab
   activate / close                       bring the target tab to the front / close it
   goto URL                               navigate the target tab and wait for it to load
@@ -38,11 +39,11 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import browser  # noqa: E402  (Playwright over CDP)
+import browser  # noqa: E402  (the browser daemon; see browser.py)
 import creds  # noqa: E402  per-site passwords; see creds.py
 import metrics  # noqa: E402  success/failure event log; see metrics.py
 import answers  # noqa: E402  what was answered, for review after the fact; see answers.py
-from browser import PWError, short  # noqa: E402
+from browser import short  # noqa: E402
 
 FIND_JS = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'find.js'), encoding='utf-8').read()
 KEYS = ['Enter', 'Tab', 'Escape', 'Backspace', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
@@ -82,7 +83,7 @@ def resolve(page, args):
         try:
             h = track(fr.evaluate_handle(FIND_JS, spec))
             meta = h.evaluate('r => r && {score: r.score, in_dialog: r.in_dialog, n: r.items.length}')
-        except PWError:
+        except browser.PWError:
             continue  # detached or still loading
         if meta:
             found.append((meta['score'], not meta['in_dialog'], i, fr, h, meta['n']))
@@ -101,7 +102,8 @@ def resolve(page, args):
     k0 = k
     for _, _, _, fr, h, n in group:
         if k < n:
-            item = track(h.evaluate_handle('(r, k) => r.items[k]', k))
+            # get_property, not evaluate_handle: invisible_playwright implements no evaluate_handle on a handle
+            item = track(track(h.get_property('items')).get_property(str(k)))
             info = item.evaluate('i => i.info')
             if total > 1 and args.cmd != 'click':
                 print('note: %d elements match; using #%d%s (--nth N picks another)' % (
@@ -120,15 +122,43 @@ OVERLAY_JS = """(g) => { g.scrollIntoView({block: 'center', inline: 'center', be
     (t.parentElement === g.parentElement && n(t.getAttribute('aria-label')) !== '' && n(t.getAttribute('aria-label')) === n(g.innerText || g.getAttribute('aria-label'))); }"""
 
 
+# What a real click at the element's centre would hit, if that is not the element itself (null = the element, one of
+# its descendants, a shadow host it lives in, or the label that belongs to it). invisible_playwright's click does not
+# check this, so without it a click on a covered element lands on whatever covers it.
+COVER_JS = r"""e => {
+  e.scrollIntoView({block: 'center', inline: 'center'});
+  const r = e.getBoundingClientRect();
+  if (!r.width || !r.height) return null;
+  const x = r.left + r.width / 2, y = r.top + r.height / 2;
+  let h = document.elementFromPoint(x, y);
+  while (h && h.shadowRoot) { const d = h.shadowRoot.elementFromPoint(x, y); if (!d || d === h) break; h = d; }
+  if (!h) return null;
+  if (h === e || e.contains(h)) return null;
+  for (let n = e; n; n = n.getRootNode().host || null) if (n === h) return null;
+  const lab = h.closest && h.closest('label');
+  if (lab && (lab.control === e || lab.contains(e))) return null;
+  const cls = typeof h.className === 'string' && h.className.trim() ? '.' + h.className.trim().split(/\s+/).slice(0, 2).join('.') : '';
+  const txt = (h.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 40);
+  return (h.tagName.toLowerCase() + (h.id ? '#' + h.id : '') + cls + (txt ? ' "' + txt + '"' : '')).slice(0, 160);
+}"""
+
+
 def real_click(t):
     """Click t.geo with real input. Returns a note. Raises RuntimeError naming the covering element if it is covered."""
     if t.geo.evaluate(OVERLAY_JS):
         t.geo.click(force=True, timeout=CLICK_MS)
         return 'note: a click overlay (for example Workday click_filter) sits on this control; that is normal and the click goes to it'
+    end = time.time() + 2  # a cover that is fading out or an animation that is ending gets a moment, as Playwright gave it
+    who = t.geo.evaluate(COVER_JS)
+    while who and time.time() < end:
+        time.sleep(0.25)
+        who = t.geo.evaluate(COVER_JS)
+    if who:
+        raise RuntimeError('another element covers the target (%s intercepts pointer events). Close the popup or overlay (key Escape), or use --force' % who)
     try:
         t.geo.click(timeout=CLICK_MS)
         return ''
-    except PWError as e:
+    except browser.PWError as e:
         s = str(e)
         if 'intercepts pointer events' in s:
             who = next((ln.strip() for ln in s.split('\n') if 'intercepts pointer events' in ln), '')
@@ -144,41 +174,24 @@ def page_of(sess, args):
 
 def cmd_tabs(sess, args):
     for i, (t, p) in enumerate(sess.tabs()):
-        try:
-            vis = p.evaluate('document.visibilityState') if p else 'loading'
-        except Exception:
-            vis = '?'
-        print('%d | %s | %s | %s | %s' % (i, t['id'], vis, t['title'][:60], t['url'][:120]))
+        print('%d | %s | %s | %s | %s' % (i, t['id'], 'active' if t['active'] else '-', t['title'][:60], t['url'][:120]))
 
 
 def cmd_new(sess, args):
-    t = browser.new_tab(args.url)
-    print('opened tab id=%s' % t['id'])
-    time.sleep(1.5)
+    p = sess.new_tab(args.url)
+    print('opened tab id=%s' % sess.tab_id(p))
     cmd_tabs(sess, args)
 
 
-def target_of(sess, args):
-    """The tab's target without needing Playwright attached to it (works on a tab that is stuck loading)."""
-    if args.tab is None:
-        return page_of(sess, args)[0]
-    ts = browser.targets()
-    s = str(args.tab)
-    hit = ts[int(s)] if s.isdigit() and int(s) < len(ts) else next((t for t in ts if t['id'] == s), None)
-    if hit is None:
-        raise RuntimeError('no tab %s (see cdp_act.py tabs)' % s)
-    return hit
-
-
 def cmd_activate(sess, args):
-    t = target_of(sess, args)
-    browser.http('/json/activate/' + t['id'])
+    t, p = page_of(sess, args)
+    sess.activate(p)
     print('activated %s' % t['id'])
 
 
 def cmd_close(sess, args):
-    t = target_of(sess, args)
-    browser.http('/json/close/' + t['id'])
+    t, p = page_of(sess, args)
+    sess.close_tab(p)
     print('closed %s' % t['id'])
 
 
@@ -445,7 +458,14 @@ def cmd_scroll(sess, args):
         w, h = p.evaluate('() => [innerWidth, innerHeight]')
         p.mouse.move(w / 2, h / 2)
         p.mouse.wheel(0, float(args.amount))
-    time.sleep(0.5)
+    # Firefox scrolls smoothly: wait until the position stops moving (up to 3 s) before reporting it
+    last, end = None, time.time() + 3
+    while time.time() < end:
+        time.sleep(0.25)
+        y = p.evaluate('() => [scrollX, scrollY, document.scrollingElement && document.scrollingElement.scrollTop]')
+        if y == last:
+            break
+        last = y
     print(browser.state_line(p))
 
 
@@ -560,7 +580,7 @@ def cmd_upload(sess, args):
         try:
             loc = fr.locator(args.sel)
             n = loc.count()
-        except PWError:
+        except browser.PWError:
             continue
         total += n
         if hit is None and k < n:
@@ -583,14 +603,14 @@ def cmd_upload(sess, args):
     time.sleep(1.5)  # dropzones read the file, then re-render the slot
     try:
         after = el.evaluate(SLOT_JS) if el.evaluate('e => e.isConnected') else None
-    except PWError:
+    except browser.PWError:
         after = None
     if after is None:  # the input was replaced: read the marked slot, else the frame's text
         try:
             after = fr.evaluate("""() => { const d = document.querySelector('[data-cdp-slot]');
               const t = ((d || document.body).innerText || '').replace(/\\s+/g, ' ');
               return {count: -1, text: t.slice(0, 20000), files: [], remove: /\\b(remove|delete)\\b/i.test(t), label: ''}; }""")
-        except PWError:
+        except browser.PWError:
             after = {'count': -1, 'text': '', 'files': [], 'remove': False, 'label': ''}
     shows = stem in after['text'].lower()
     ok = after['count'] > 0 or shows
@@ -683,7 +703,7 @@ def shown(tg, page, args):
     """The value a person would see in the control (react-select and Workday keep it outside the input)."""
     try:
         return tg.el.evaluate(SHOWN_JS)
-    except PWError:  # the trigger was re-rendered: find it again
+    except browser.PWError:  # the trigger was re-rendered: find it again
         return resolve(page, args).el.evaluate(SHOWN_JS)
 
 
@@ -694,7 +714,7 @@ def find_option(page, alts, skip=None, in_list=False):
         try:
             h = track(fr.evaluate_handle(OPTIONS_JS, [alts, skip, in_list]))
             meta = h.evaluate('r => ({n: r.n, texts: r.texts, text: r.text})')
-        except PWError:
+        except browser.PWError:
             continue
         n += meta['n']
         texts += meta['texts']
@@ -782,11 +802,11 @@ def cmd_dropdown(sess, args):
     if opt:
         try:  # remember the list this option sits in, to tell a category (the list stays open with new items) from a pick
             opt.evaluate("o => { window.__cdpList = o.closest('[role=listbox],[role=menu],[role=tree],[data-automation-id=activeListContainer],ul') || o.parentElement; }")
-        except PWError:
+        except browser.PWError:
             pass
         try:
             opt.click(timeout=CLICK_MS)
-        except PWError:
+        except browser.PWError:
             opt.click(force=True, timeout=CLICK_MS)
         time.sleep(0.6)
         print('clicked option %r' % text)
@@ -803,7 +823,7 @@ def cmd_dropdown(sess, args):
                 if sub:
                     try:
                         sub.click(timeout=CLICK_MS)
-                    except PWError:
+                    except browser.PWError:
                         sub.click(force=True, timeout=CLICK_MS)
                     time.sleep(0.6)
                     print('clicked option %r' % stext)
@@ -844,9 +864,19 @@ def cmd_cookies(sess, args):
     if '.' not in site or '/' in site:
         raise RuntimeError('give a site domain such as teradata.com (no scheme or path)')
     ctx = p.context
-    hit = [c for c in ctx.cookies() if c['domain'].lstrip('.') == site or c['domain'].lstrip('.').endswith('.' + site)]
-    for dom in sorted({c['domain'] for c in hit}):
-        ctx.clear_cookies(domain=dom)
+
+    def matching():
+        return [c for c in ctx.cookies() if c['domain'].lstrip('.') == site or c['domain'].lstrip('.').endswith('.' + site)]
+    hit = matching()
+    # The browser refuses clear_cookies with a filter (it would clear every site), so each matching cookie is
+    # overwritten with an already expired copy, which the browser then deletes.
+    if hit:
+        # (name, domain, path) identify a cookie; SameSite does not, and None would need Secure, so Lax is used
+        ctx.add_cookies([{k: c[k] for k in ('name', 'domain', 'path', 'secure', 'httpOnly') if k in c}
+                         | {'value': '', 'expires': 1, 'sameSite': 'Lax'} for c in hit])
+    left = matching()
+    if left:
+        raise RuntimeError('%d of %d cookie(s) for %s could not be deleted (%s)' % (len(left), len(hit), site, ', '.join(sorted({c['name'] for c in left}))[:200]))
     print('deleted %d cookie(s) for %s (%s); sign in again if the site asks' % (len(hit), site, ', '.join(sorted({c['domain'] for c in hit})) or 'none were set'))
     metrics.log('cookies_clear', True, host=site, n=len(hit))
 
@@ -884,14 +914,14 @@ def cmd_wait(sess, args):
 def _frame_has_text(fr, text):
     try:
         return bool(fr.evaluate('t => !!document.body && document.body.innerText.toLowerCase().includes(t)', text))
-    except PWError:
+    except browser.PWError:
         return False
 
 
 def _frame_count(fr, sel):
     try:
         return fr.locator(sel).count() > 0
-    except PWError:
+    except browser.PWError:
         return False
 
 
@@ -937,7 +967,7 @@ def run(sess, argv):
     args = parser().parse_args(argv)
     try:
         args.fn(sess, args)
-    except PWError as e:
+    except browser.PWError as e:
         print('ERROR: %s' % short(e))
         return 1
     except RuntimeError as e:
@@ -949,24 +979,6 @@ def run(sess, argv):
                 HANDLES.pop().dispose()
             except Exception:
                 pass
-    return 0
-
-
-def http_fallback(argv):
-    """`tabs` and `close` without Playwright, for when attaching to Chrome is stalled by a stuck tab."""
-    args = parser().parse_args(argv)
-    ts = browser.targets()
-    if args.cmd == 'tabs':
-        for i, t in enumerate(ts):
-            print('%d | %s | ? | %s | %s' % (i, t['id'], t['title'][:60], t['url'][:120]))
-        return 0
-    s = '' if args.tab is None else str(args.tab)
-    hit = ts[int(s)] if s.isdigit() and int(s) < len(ts) else next((t for t in ts if t['id'] == s), None)
-    if hit is None:
-        print('ERROR: give --tab N or a tab id (the visible tab is unknown without an attached session)')
-        return 1
-    browser.http('/json/close/' + hit['id'])
-    print('closed %s' % hit['id'])
     return 0
 
 
@@ -984,11 +996,7 @@ def main():
             os.makedirs(dbg, exist_ok=True)
             argv[1] = os.path.join(dbg, os.path.basename(argv[1]))
     code, out = browser.dispatch('cdp_act', argv)
-    if code == 1 and argv[:1] in (['tabs'], ['close']) and 'did not answer' in out:
-        sys.stdout.write(out.replace('ERROR: ', 'note: ', 1))
-        code = http_fallback(argv)
-    else:
-        sys.stdout.write(out)
+    sys.stdout.write(out)
     sys.exit(code)
 
 

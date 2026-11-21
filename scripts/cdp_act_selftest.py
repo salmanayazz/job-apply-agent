@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Self test for the basic cdp_act.py commands on a throwaway page (own headless Chrome; see selftest_lib.py)."""
+"""Self test for the basic cdp_act.py commands on a throwaway page (own headless Firefox; see selftest_lib.py)."""
 import os
 import sys
 import tempfile
@@ -78,7 +78,7 @@ try:
     T.check('a confirm dialog opened by a click is accepted and reported', 'DIALOG' in out and tab.js("document.getElementById('out').innerText") == 'CONFIRMED', out)
     rc, out = tab.act('tabs')
     T.check('tabs lists test tab', 'CDP SELFTEST' in out, out)
-    T.check('Chrome still up and no tab closed by the tools', T.page_count() == T.before + 1)
+    T.check('browser still up and no tab closed by the tools', T.page_count() == T.before + 1)
     # A dialog that opens while no command runs is answered by the browser daemon and reported by the next command.
     T.open('<title>ALERTS</title><script>setTimeout(() => alert("hi"), 200)</script>')
     rc, out = tab.act('tabs')

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Self test for custom dropdowns (Workday/Oracle/react-select style), hidden radios, ARIA checkboxes, open shadow
-roots, and same-origin and CROSS-ORIGIN iframes. Own headless Chrome by default (see selftest_lib.py)."""
+roots, and same-origin and CROSS-ORIGIN iframes. Own headless Firefox by default (see selftest_lib.py)."""
 import os
 import re
 import sys
@@ -236,7 +236,7 @@ try:
     dom = x.dom('--text')
     T.check('inspector prints validation messages and the text of a cross-origin iframe',
             'ERROR / VALIDATION MESSAGES SHOWN:\n  Resume is required [in iframe localhost]' in dom and 'PAGE TEXT [in iframe localhost]' in dom, dom[-900:])
-    T.check('Chrome still up and no tab closed by the tools', T.page_count() == T.before + 5)
+    T.check('browser still up and no tab closed by the tools', T.page_count() == T.before + 5)
 finally:
     srv.stop()
     T.finish()

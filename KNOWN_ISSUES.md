@@ -25,11 +25,15 @@ Only one application has gone through so far: Rivian/VW, Summer 2027 (2026-11-13
 - Still TODO in `professional-portfolio/applicant_profile.txt`: professional reference (True Rx). Amazon needs an `amazon.jobs` entry in the site password list.
 - 2026-11-19: `clear_preventable.py --apply` removed 55 listings with fixable failures from `attempted_jobs.txt` so they are retried (backup: `data/attempted_jobs.txt.bak-*`).
 
-## A4. Browser layer moved to Playwright (2026-11-20; mock-tested only)
+## A4. Browser moved to a patched Firefox (invisible_playwright; 2026-11-21 UTC; mock-tested only)
 
-- `cdp_act.py`, `cdp_dom.py` and `simplify_autofill.py` run in a persistent Playwright connection (`scripts/browser.py` daemon); `discord_parse.py --browser` and `ui/store.py` connect directly. Same commands and output. Passes all mock selftests (cdp_act 24, widgets 24, workday 10, creds 33, browser 10), including forms inside cross-origin iframes, a tab stuck loading, and Chrome restarts. Not yet seen on a live ATS run.
-- `discord_parse.py --browser` and `ui/store.py` still connect per call, so a tab stuck loading at that moment can stall them for up to 15 s.
-- Owner decision: browser dialogs are now accepted automatically (before, the tools hung until VNC was used).
+- The agent browser is now the patched Firefox of invisible_playwright (owner decision), launched and held by the `scripts/browser.py` daemon with the profile `~/firefox-agent`; Chrome on 9222 is no longer used. Same commands and output. All mock selftests pass (browser 11, cdp_act 24, widgets 59, workday 10, simplify 6, creds 33, record 17, ui). Not yet seen on a live ATS run.
+- **Owner, once over VNC:** accept Simplify's privacy prompt and sign in to Simplify, sign in to Discord, and sign in again to any site whose session mattered (the Chrome profile's cookies were not carried over).
+- **Owner decision needed:** every launch sends an anonymous launch-counter request to GitHub (the package does not let it be turned off) and looks up the machine's public IP for its geo settings; the fingerprint reports Windows Firefox 159.
+- The package implements Playwright's protocol itself and has gaps (UI_EDGE_CASES.md, Agent browser section); a Playwright call not used before may fail with a message naming the missing method.
+- **First run on Firefox (2026-11-21 05:05Z):** Teradata (Database Systems) and Meta FAILED and TikTok was BLOCKED because Jobright's Apply opened its own sign-up / Google sign-in: the new profile is not signed in to Jobright. Sign in to Jobright over VNC. Tenstorrent FAILED on the Greenhouse City autocomplete. The three FAILED were re-queued (backup `attempted_jobs.txt.bak-20261121T053348Z`).
+- **CAPTCHA listings re-queued (2026-11-21 05:35Z, owner request)** to see whether the patched Firefox gets past them: 27 listings whose last record was a CAPTCHA BLOCKED/FAILED (Garmin x5, Rivian x2, Kinaxis x2, LCS x2, Palantir, Tektronix Eightfold, ByteDance and others; backup `attempted_jobs.txt.bak-20261121T053527Z`). Kept: Hermeus (export-control question), Serval and Crest (UNCONFIRMED, may have been sent). The CAPTCHA rule is unchanged: a CAPTCHA that still appears is BLOCKED with a MANUAL line.
+- Restarting Firefox (`browser.py restart`, a crash, or a command that times out) closes every tab; sign-ins stay in the profile.
 
 ## A5. From the 2026-11-20 07:33Z run (first live run on Playwright; fixes mock-tested only)
 
@@ -85,9 +89,9 @@ Result: 01:52Z 5 APPLIED (TAIT, Teradata, Tektronix, Danaher, Symbotic), 0 FAILE
 
 ## D. Stray state
 
-13. Chrome opened `chrome://extensions/` during the Workday test run. Cause unknown.
+13. (obsolete: Chrome is no longer used since 2026-11-21.)
 14. `current_run.marker` from 2026-11-11 was left over (the run saw it was stale).
-15. The Chrome debugging port (9222) dropped once after a tab closed. The parent restarted it.
+15. (obsolete: Chrome is no longer used since 2026-11-21.)
 16. `job-apps/scripts/data/` has an empty allowlist and duplicate hyphenated copies of some files.
 
 ## E. Security / cleanup (needs the owner)
@@ -135,7 +139,7 @@ The job is PAUSED again.
 29. **Parent broke the VM-only rule.** It tried to write `/home/hermes/scratch/build_run.py` with the host write tool and was refused (outside /opt/data). No harm, but the rule was not followed.
 30. **38 BLOCKED is high.** Reasons given: work authorization/citizenship/clearance, degree level, closed postings, and fields the resume cannot answer (addresses, references, GPA, SSN). Not reviewed one by one. Some may be wrong blocks (see the user's earlier complaint that it works by hand).
 31. **Source cap:** the Jobright US feed hit its 50-item cap, so the GitHub list filled the gap. Listings past 50 may be missed.
-32. **Chrome had been down for days** (port 9222 closed on 2026-11-18). The run needed a manual restart with `start_agent_chrome.sh`. Nothing restarts it by itself.
+32. (obsolete: the browser daemon starts Firefox on the first command and again after it dies.)
 
 ## A3. From the 2026-11-20 run
 
