@@ -35,8 +35,10 @@ def now():
 
 def set_current(url, name):
     os.makedirs(os.path.dirname(CURRENT), exist_ok=True)
+    c = {'url': url, 'name': name, 'started': now(), 'epoch': time.time()}
     with open(CURRENT, 'w') as f:
-        json.dump({'url': url, 'name': name, 'started': now(), 'epoch': time.time()}, f)
+        json.dump(c, f)
+    return c
 
 
 def current():

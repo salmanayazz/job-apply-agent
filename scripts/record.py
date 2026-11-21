@@ -144,6 +144,18 @@ def cmd_write(a):
                     answers.log('outcome', status=status, reason=reason[:300], attempts=a.attempts)
             except (Exception, SystemExit):
                 pass
+        aid = None
+        if status != 'PENDING':
+            try:
+                sys.path.insert(0, HERE)
+                import attempt
+                aid = attempt.finish(key, status, reason, a.attempts, clean(a.step), (a.detail or '').strip()[:3000],
+                                     clean(a.debug_dir), [x.strip() for x in (a.fields_fixed or '').split(',') if x.strip()],
+                                     clean(a.listing_url), a.run_log or '', clean(a.listing), rk, clean(a.company), clean(a.role))
+                import reapply
+                reapply.done(key, aid or '', locked=True)  # an owner's reapply request is used up by this try
+            except (Exception, SystemExit):
+                pass
         if status == 'APPLIED':
             have = [l for l in read_lines(os.path.join(DATA, 'applied_jobs.txt')) if len(l.split(' | ')) >= 5 and l.split(' | ')[4].strip() == key]
             if have:
@@ -158,7 +170,8 @@ def cmd_write(a):
             with open(rl, 'a', encoding='utf-8') as f:
                 f.write(json.dumps({'listing': clean(a.listing) or rk, 'keys': {'url': key, 'role': rk}, 'status': status,
                                     'reason': reason, 'fields_fixed': [x for x in (a.fields_fixed or '').split(',') if x.strip()],
-                                    'step': clean(a.step), 'detail': (a.detail or '').strip()[:3000], 'debug_dir': clean(a.debug_dir)}) + '\n')
+                                    'step': clean(a.step), 'detail': (a.detail or '').strip()[:3000], 'debug_dir': clean(a.debug_dir),
+                                    'attempt': aid or ''}) + '\n')
             print('added a line to the run log')
 
 

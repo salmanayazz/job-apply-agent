@@ -1,101 +1,220 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Application Review</title>
+<title>Applications</title>
 <style>
-:root{--bg:#f6f7f9;--fg:#1c2330;--mut:#667085;--card:#fff;--bd:#d9dee7;--ok:#127a3d;--bad:#b42318;--acc:#2f5bea}
-@media (prefers-color-scheme:dark){:root{--bg:#12151b;--fg:#e6e9ef;--mut:#98a2b3;--card:#1b2029;--bd:#2d3542;--ok:#4ade80;--bad:#f87171;--acc:#7c9bff}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.4 system-ui,sans-serif;height:100vh;display:flex}
-#side{width:340px;border-right:1px solid var(--bd);display:flex;flex-direction:column;background:var(--card)}
-#filters{display:flex;gap:4px;padding:8px;border-bottom:1px solid var(--bd);flex-wrap:wrap}
+:root{--bg:#f6f7f9;--fg:#1c2330;--mut:#667085;--card:#fff;--bd:#d9dee7;--acc:#2f5bea;
+  --APPLIED:#127a3d;--FAILED:#b42318;--UNCONFIRMED:#b54708;--BLOCKED:#6941c6;--SKIPPED:#667085;--INPROGRESS:#2f5bea;--OTHER:#667085}
+@media (prefers-color-scheme:dark){:root{--bg:#12151b;--fg:#e6e9ef;--mut:#98a2b3;--card:#1b2029;--bd:#2d3542;--acc:#7c9bff;
+  --APPLIED:#4ade80;--FAILED:#f87171;--UNCONFIRMED:#fbbf24;--BLOCKED:#b39ddb;--SKIPPED:#98a2b3;--INPROGRESS:#7c9bff;--OTHER:#98a2b3}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,sans-serif;height:100vh;display:flex;flex-direction:column}
+a{color:var(--acc)}
 button{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--bd);border-radius:6px;padding:5px 10px;cursor:pointer}
 button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
-#list{overflow:auto;flex:1}
-.item{padding:10px 12px;border-bottom:1px solid var(--bd);cursor:pointer}
-.item.sel{background:color-mix(in srgb,var(--acc) 14%,transparent)}
-.item b{display:block}.item span{color:var(--mut);font-size:12px}
-.badge{float:right;font-size:11px;padding:1px 7px;border-radius:9px;border:1px solid var(--bd)}
-.badge.success{color:var(--ok);border-color:var(--ok)}.badge.failure{color:var(--bad);border-color:var(--bad)}
+button:disabled{opacity:.5;cursor:default}
+#top{display:flex;gap:12px;align-items:center;padding:8px 14px;border-bottom:1px solid var(--bd);background:var(--card);flex-wrap:wrap}
+#top h1{font-size:16px;margin:0}
+#search{flex:0 1 340px;font:inherit;padding:6px 10px;border:1px solid var(--bd);border-radius:6px;background:var(--bg);color:var(--fg)}
+#totals{display:flex;gap:6px;flex-wrap:wrap;align-items:center;color:var(--mut);font-size:12px}
+label.opt{color:var(--mut);font-size:12px;display:flex;gap:4px;align-items:center}
+#body{flex:1;display:flex;min-height:0}
+#side{width:360px;border-right:1px solid var(--bd);background:var(--card);overflow:auto;flex-shrink:0}
+.chip{display:inline-block;font-size:11px;padding:0 7px;border-radius:9px;border:1px solid currentColor;white-space:nowrap;line-height:18px}
+.round>.rh{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid var(--bd);border-radius:0;padding:9px 12px;background:var(--card)}
+.round>.rh b{display:block;margin-bottom:3px}
+.round>.rh .chips{display:flex;gap:4px;flex-wrap:wrap}
+.round.open>.rh{background:color-mix(in srgb,var(--acc) 7%,var(--card))}
+.item{padding:8px 12px 8px 22px;border-bottom:1px solid var(--bd);cursor:pointer}
+.item.sel{background:color-mix(in srgb,var(--acc) 16%,transparent)}
+.item b{display:block}.item .m{color:var(--mut);font-size:12px}
+.item .chip{float:right;margin-left:6px}
+.hint{padding:10px 12px;color:var(--mut);font-size:12px}
 #main{flex:1;display:flex;flex-direction:column;min-width:0}
 #head{padding:10px 14px;border-bottom:1px solid var(--bd);background:var(--card)}
-#head h1{font-size:16px;margin:0 0 2px}#head a{color:var(--acc)}
-#tabs{padding:8px 14px 0;display:flex;gap:4px}
-#view{flex:1;margin:8px 14px;border:1px solid var(--bd);background:#fff;border-radius:6px;min-height:0}
-#view iframe{width:100%;height:100%;border:0}
-#empty{display:flex;align-items:center;justify-content:center;height:100%;color:#667085}
+#head h2{font-size:16px;margin:0 0 3px}
+#sub{color:var(--mut);font-size:13px}#sub a{margin-right:10px}
+#status{margin-top:6px;display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap}
+#status .reason{flex:1;min-width:200px}
+#others{margin-top:4px;font-size:12px;color:var(--mut)}
+#tabs{padding:8px 14px 0;display:flex;gap:4px;flex-wrap:wrap}
+#view{flex:1;margin:8px 14px;border:1px solid var(--bd);background:var(--card);border-radius:6px;min-height:0;overflow:auto}
+#view iframe{width:100%;height:100%;border:0;background:#fff;display:block}
+#view pre{white-space:pre-wrap;margin:0;padding:14px;font:inherit}
+.empty{display:flex;align-items:center;justify-content:center;height:100%;color:var(--mut);padding:20px;text-align:center}
+table{border-collapse:collapse;width:100%;font-size:13px}
+td,th{border-bottom:1px solid var(--bd);padding:5px 8px;text-align:left;vertical-align:top}
+th{color:var(--mut);font-weight:600}
+.pg{padding:10px 14px}.pg h3{font-size:14px;margin:6px 0}
+.req{color:var(--FAILED)}.miss{background:color-mix(in srgb,var(--FAILED) 12%,transparent)}
+.warn{color:var(--UNCONFIRMED)}
 #review{padding:10px 14px;border-top:1px solid var(--bd);background:var(--card);display:flex;gap:10px;align-items:flex-start}
-textarea{flex:1;height:70px;font:inherit;padding:6px;border:1px solid var(--bd);border-radius:6px;background:var(--bg);color:var(--fg);resize:vertical}
+textarea{flex:1;height:60px;font:inherit;padding:6px;border:1px solid var(--bd);border-radius:6px;background:var(--bg);color:var(--fg);resize:vertical}
 .v{display:flex;flex-direction:column;gap:6px}
-#verdict-success.on{background:var(--ok);border-color:var(--ok)}#verdict-failure.on{background:var(--bad);border-color:var(--bad)}
+#verdict-success.on{background:var(--APPLIED);border-color:var(--APPLIED)}#verdict-failure.on{background:var(--FAILED);border-color:var(--FAILED)}
 #saved{color:var(--mut);font-size:12px}
-@media (max-width:700px){body{flex-direction:column}#side{width:100%;height:35vh}}
+@media (max-width:800px){#body{flex-direction:column}#side{width:100%;height:40vh;border-right:0;border-bottom:1px solid var(--bd)}}
 </style></head><body>
-<div id="side">
-  <div id="filters">
-    <button data-f="" class="on">All</button><button data-f="unreviewed">Unreviewed</button>
-    <button data-f="success">Success</button><button data-f="failure">Failure</button>
-  </div>
-  <div id="list" data-testid="app-list"></div>
+<div id="top">
+  <h1>Applications</h1>
+  <input id="search" data-testid="search" type="search" placeholder="Search company, role or location in every round">
+  <div id="totals" data-testid="totals"></div>
+  <label class="opt"><input type="checkbox" id="show-skipped"> show prescreen skips</label>
 </div>
-<div id="main">
-  <div id="head"><h1 id="title">Select an application</h1><div id="sub"></div></div>
-  <div id="tabs"><button id="tab-page" class="on">Job page</button><button id="tab-resume">Resume</button></div>
-  <div id="view"><div id="empty">Nothing selected</div></div>
-  <div id="review">
-    <div class="v">
-      <button id="verdict-success" data-testid="verdict-success">Success</button>
-      <button id="verdict-failure" data-testid="verdict-failure">Failure</button>
+<div id="body">
+  <div id="side" data-testid="rounds"></div>
+  <div id="main">
+    <div id="head"><h2 id="title">Select an application</h2><div id="sub"></div><div id="status"></div><div id="others"></div></div>
+    <div id="tabs">
+      <button id="tab-desc" data-t="desc" class="on">Description</button><button id="tab-posting" data-t="posting">Posting</button>
+      <button id="tab-resume" data-t="resume">Resume</button><button id="tab-answers" data-t="answers">Answers</button>
+      <button id="tab-debug" data-t="debug">Debug</button>
     </div>
-    <textarea id="notes" data-testid="notes" placeholder="Description / notes"></textarea>
-    <div class="v"><button id="save" data-testid="save">Save</button><span id="saved"></span></div>
+    <div id="view"><div class="empty">Nothing selected</div></div>
+    <div id="review">
+      <div class="v">
+        <button id="verdict-success" data-testid="verdict-success">Good</button>
+        <button id="verdict-failure" data-testid="verdict-failure">Bad</button>
+      </div>
+      <textarea id="notes" data-testid="notes" placeholder="Your notes on this application"></textarea>
+      <div class="v"><button id="save" data-testid="save">Save</button><span id="saved"></span></div>
+    </div>
   </div>
 </div>
 <script>
-let apps=[],cur=null,filter='',tab='page',verdict='unreviewed';
+const GROUPS=['APPLIED','FAILED','UNCONFIRMED','BLOCKED','SKIPPED','IN PROGRESS','OTHER'];
+const LABEL={APPLIED:'applied',FAILED:'failed',UNCONFIRMED:'unconfirmed',BLOCKED:'blocked',SKIPPED:'skipped','IN PROGRESS':'in progress',OTHER:'other'};
+let rounds=[],all=[],cur=null,tab='desc',verdict='unreviewed',open=new Set(),q='',showSkipped=false;
 const $=id=>document.getElementById(id);
-const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const col=g=>`var(--${g.replace(' ','')})`;
+const chip=(g,txt)=>`<span class="chip" style="color:${col(g)}">${esc(txt??LABEL[g])}</span>`;
+const when=s=>{if(!s)return'';const d=new Date(s);return isNaN(d)?s:d.toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})};
+const safeUrl=u=>/^https?:\/\//i.test(u||'')?u:null;
+const link=(u,t,id)=>safeUrl(u)?`<a href="${esc(u)}" target="_blank" rel="noopener noreferrer"${id?` id="${id}"`:''}>${esc(t)}</a>`:'';
+async function api(path,opt){const r=await fetch(path,opt);const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j}
+const send=(method,path,body)=>api(path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})});
+
 async function load(){
-  apps=await (await fetch('/api/apps')).json();
-  renderList();
-  if(!cur&&apps.length)select(apps[0].id);
+  const [r,a]=await Promise.all([api('/api/rounds'),api('/api/attempts')]);
+  rounds=r.rounds;all=a;
+  const c=r.totals.counts;
+  $('totals').innerHTML=`${r.totals.rounds} rounds · ${r.totals.total} listings `+
+    GROUPS.filter(g=>c[g]).map(g=>chip(g,`${c[g]} ${LABEL[g]}`)).join(' ')+
+    (r.totals.success_rate!=null?` · ${r.totals.success_rate}% of tried applied`:'');
+  if(!open.size&&rounds.length)open.add(rounds[0].run);
+  renderSide();
+  if(!cur){const first=visible(all.filter(x=>x.run===(rounds[0]||{}).run))[0];if(first)select(first.id)}
 }
-function renderList(){
-  $('list').innerHTML=apps.filter(a=>!filter||a.verdict===filter).map(a=>
-    `<div class="item${cur&&cur.id===a.id?' sel':''}" data-id="${a.id}" data-testid="app-${a.id}">
-     <span class="badge ${a.verdict}">${a.verdict}</span><b>${esc(a.company)}</b><span>${esc(a.role)}</span></div>`).join('')
-    ||'<div class="item"><span>No applications</span></div>';
+const visible=list=>list.filter(a=>showSkipped||q||a.group!=='SKIPPED');
+function itemHtml(a,withRound){
+  return `<div class="item${cur&&cur.id===a.id?' sel':''}" data-id="${a.id}" data-testid="attempt-${a.id}">
+    ${chip(a.group,a.group==='OTHER'?a.status:undefined)}${a.reapply?chip('IN PROGRESS','reapply queued'):''}
+    <b>${esc(a.company)||'(no company)'}</b><span class="m">${esc(a.role)}${a.location?' · '+esc(a.location):''}</span>
+    <div class="m">${esc([withRound&&'round '+(a.run||'-'),a.minutes!=null&&a.minutes+' min',a.has_posting&&'posting saved',
+      a.has_resume&&'resume saved',a.verdict!=='unreviewed'&&'reviewed: '+a.verdict].filter(Boolean).join(' · '))}</div></div>`;
+}
+function renderSide(){
+  if(q){
+    const words=q.toLowerCase().split(/\s+/).filter(Boolean);
+    const hits=all.filter(a=>words.every(w=>`${a.company} ${a.role} ${a.location}`.toLowerCase().includes(w)));
+    $('side').innerHTML=`<div class="hint" id="result-count">${hits.length} result${hits.length===1?'':'s'} in all rounds</div>`+
+      hits.map(a=>itemHtml(a,true)).join('');
+    return;
+  }
+  $('side').innerHTML=rounds.map(r=>{
+    const isOpen=open.has(r.run);
+    const items=isOpen?visible(all.filter(a=>a.run===r.run)):[];
+    const hidden=isOpen&&!showSkipped?r.counts.SKIPPED:0;
+    return `<div class="round${isOpen?' open':''}" data-testid="round-${esc(r.run)}">
+      <button class="rh" data-run="${esc(r.run)}"><b>${r.started?esc(when(r.started)):esc(r.run||'(no round)')} <span class="m" style="color:var(--mut);font-weight:400">· ${r.total} listings</span></b>
+      <span class="chips">${GROUPS.filter(g=>r.counts[g]).map(g=>chip(g,`${r.counts[g]} ${LABEL[g]}`)).join('')}</span></button>
+      ${isOpen?items.map(a=>itemHtml(a,false)).join('')+(hidden?`<div class="hint">${hidden} prescreen skip${hidden>1?'s':''} hidden</div>`:'')+(items.length||hidden?'':'<div class="hint">Nothing in this round</div>'):''}</div>`;
+  }).join('')||'<div class="hint">No rounds recorded yet</div>';
 }
 async function select(id){
-  cur=await (await fetch('/api/apps/'+id)).json();
-  $('title').textContent=cur.company+' — '+cur.role;
-  $('sub').innerHTML=`Applied ${esc(cur.applied_at)} · <a href="${esc(cur.url)}" target="_blank" rel="noopener noreferrer" id="original-link">original link</a>`;
+  cur=await api('/api/attempts/'+id);
+  $('title').textContent=(cur.company||'(no company)')+' — '+(cur.role||'');
+  $('sub').innerHTML=[link(cur.posting_url,'employer posting','posting-link'),link(cur.apply_url,'application page','apply-link'),
+    link(cur.listing_url,'listing (aggregator)','listing-link')].filter(Boolean).join('')+
+    `<span>${esc(cur.location||'')}${cur.country?' ('+esc(cur.country)+')':''} · started ${esc(when(cur.started))}${cur.minutes!=null?' · '+esc(cur.minutes)+' min':''} · round ${esc(cur.run||'-')}</span>`;
+  const rp=cur.reapply;
+  $('status').innerHTML=`${chip(cur.group,cur.status)}<span class="reason">${esc(cur.reason||'')}</span>`+
+    (rp?`${chip('IN PROGRESS','reapply queued '+when(rp.ts))}<button id="cancel-reapply">Cancel reapply</button>`
+       :`<button id="reapply" data-testid="reapply" ${cur.url_key&&cur.role_key?'':'disabled title="no listing URL or role key recorded"'}>Reapply</button>`);
+  $('others').innerHTML=cur.other_attempts.length?'Other attempts at this listing: '+cur.other_attempts.map(o=>
+    `<a href="#" data-goto="${esc(o.id)}">${esc(when(o.started))} ${esc(o.status)}</a>`).join(' · '):'';
   verdict=cur.verdict;$('notes').value=cur.notes||'';$('saved').textContent='';
-  setVerdictUI();renderList();show();
+  setVerdictUI();renderSide();show();
+}
+function answersHtml(a){
+  if(!a)return '<div class="empty">No answers were recorded for this attempt (older runs, or it stopped before any form).</div>';
+  let h='';
+  a.pages.forEach((p,i)=>{
+    h+=`<div class="pg"><h3>Page ${i+1}: ${esc(p.title)} <span style="color:var(--mut);font-weight:400">${esc(p.host)} · ${esc(when(p.ts))}</span></h3>
+      <table><tr><th>Question</th><th>Answer shown on the page</th></tr>${p.fields.map(f=>{
+        const empty=f.value==null||f.value==='';
+        return `<tr class="${f.required&&empty?'miss':''}"><td>${f.required?'<span class="req">* </span>':''}${esc(f.label)}</td><td>${empty?'<span style="color:var(--mut)">(empty)</span>':esc(f.value)}</td></tr>`}).join('')}</table></div>`;
+  });
+  if(a.actions.length){
+    h+=`<div class="pg"><h3>What the agent set (in order)</h3><table><tr><th>When</th><th>Action</th><th>Field</th><th>Value</th><th>Field showed</th></tr>${a.actions.map(x=>{
+      const off=x.ok===false||(x.shown!=null&&x.value!=null&&String(x.shown)!==String(x.value)&&x.cmd!=='upload');
+      return `<tr class="${off?'miss':''}"><td>${esc((x.ts||'').slice(11,19))}</td><td>${esc(x.cmd)}</td><td>${esc(x.label)}${x.question?'<div style="color:var(--mut)">'+esc(x.question)+'</div>':''}</td><td>${esc(x.value)}</td><td>${esc(x.shown)}</td></tr>`}).join('')}</table></div>`;
+  }
+  if(a.outcome)h+=`<div class="pg"><h3>Outcome</h3>${chip(GROUPS.includes(a.outcome.status)?a.outcome.status:'OTHER',a.outcome.status)} ${esc(a.outcome.reason)}</div>`;
+  return h||'<div class="empty">The answers file is empty.</div>';
 }
 function show(){
-  $('tab-page').classList.toggle('on',tab==='page');$('tab-resume').classList.toggle('on',tab==='resume');
+  document.querySelectorAll('#tabs button').forEach(b=>b.classList.toggle('on',b.dataset.t===tab));
   if(!cur)return;
-  const has=tab==='page'?cur.has_page:cur.has_resume;
-  $('view').innerHTML=has
-    ?(tab==='page'?`<iframe sandbox src="/apps/${cur.id}/page.html"></iframe>`:`<iframe src="/apps/${cur.id}/resume.pdf"></iframe>`)
-    :`<div id="empty">${tab==='page'?'No page snapshot yet. Run: python3 ui/review.py snapshot '+cur.id:'No resume attached yet. Run: python3 ui/review.py attach-resume '+cur.id}</div>`;
+  const v=$('view');
+  if(tab==='desc')v.innerHTML=cur.posting_text?`<pre id="description">${esc(cur.posting_text)}</pre>`:
+    `<div class="empty">No job posting was saved for this attempt.${safeUrl(cur.listing_url)?' Save one now: python3 ui/review.py snapshot '+esc(cur.id)+' --url &lt;employer posting URL&gt;':''}</div>`;
+  else if(tab==='posting')v.innerHTML=cur.has_posting?`<iframe sandbox="allow-popups allow-popups-to-escape-sandbox" src="/attempts/${cur.id}/posting.html"></iframe>`:'<div class="empty">No job posting was saved for this attempt.</div>';
+  else if(tab==='resume')v.innerHTML=cur.has_resume?`<iframe src="/attempts/${cur.id}/resume.pdf"></iframe>`:
+    '<div class="empty">No resume file was recorded (no upload logged with its path; older runs did not keep it).</div>';
+  else if(tab==='answers')v.innerHTML=answersHtml(cur.answers);
+  else v.innerHTML=`<div class="pg"><table>
+    <tr><th>Status</th><td>${esc(cur.status)} (attempts ${esc(cur.attempts??'-')})</td></tr>
+    <tr><th>Reason</th><td>${esc(cur.reason)}</td></tr><tr><th>Stage reached</th><td>${esc(cur.step||'-')}</td></tr>
+    <tr><th>Fields fixed</th><td>${esc((cur.fields_fixed||[]).join(', ')||'-')}</td></tr>
+    <tr><th>Debug folder</th><td>${esc(cur.debug_dir||'-')}</td></tr><tr><th>Resume file</th><td>${esc(cur.resume_from||'-')}</td></tr>
+    <tr><th>Answers file</th><td>${esc(cur.answers_file||'-')}</td></tr><tr><th>Attempt id</th><td>${esc(cur.id)}</td></tr></table>
+    ${cur.detail?`<h3>Detail</h3><pre style="padding:0">${esc(cur.detail)}</pre>`:''}</div>`;
 }
 function setVerdictUI(){
   $('verdict-success').classList.toggle('on',verdict==='success');
   $('verdict-failure').classList.toggle('on',verdict==='failure');
 }
-$('list').onclick=e=>{const i=e.target.closest('.item');if(i&&i.dataset.id)select(i.dataset.id)};
-$('filters').onclick=e=>{if(e.target.dataset.f===undefined)return;filter=e.target.dataset.f;
-  document.querySelectorAll('#filters button').forEach(b=>b.classList.toggle('on',b===e.target));renderList()};
-$('tab-page').onclick=()=>{tab='page';show()};$('tab-resume').onclick=()=>{tab='resume';show()};
+$('side').onclick=e=>{
+  const h=e.target.closest('.rh');
+  if(h){const r=h.dataset.run;open.has(r)?open.delete(r):open.add(r);renderSide();return}
+  const i=e.target.closest('.item');if(i&&i.dataset.id)select(i.dataset.id);
+};
+$('others').onclick=e=>{const a=e.target.closest('[data-goto]');if(a){e.preventDefault();select(a.dataset.goto)}};
+$('status').onclick=async e=>{
+  if(!cur)return;
+  try{
+    if(e.target.id==='reapply'){
+      const warn=cur.group==='APPLIED'?'This listing is recorded as APPLIED. Applying again sends a second application to the employer.\n\n':'';
+      if(!confirm(warn+`Queue ${cur.company} — ${cur.role} for one more try in the next run?\n(It skips the 24-hour and already-tried checks.)`))return;
+      await send('POST',`/api/attempts/${cur.id}/reapply`,{});
+    }else if(e.target.id==='cancel-reapply'){
+      await send('DELETE',`/api/attempts/${cur.id}/reapply`,{});
+    }else return;
+    const id=cur.id;cur=null;await load();await select(id);
+  }catch(err){alert('Error: '+err.message)}
+};
+let t=null;
+$('search').oninput=e=>{clearTimeout(t);t=setTimeout(()=>{q=e.target.value.trim();renderSide()},150)};
+$('show-skipped').onchange=e=>{showSkipped=e.target.checked;renderSide()};
+$('tabs').onclick=e=>{if(e.target.dataset.t){tab=e.target.dataset.t;show()}};
 $('verdict-success').onclick=()=>{verdict=verdict==='success'?'unreviewed':'success';setVerdictUI()};
 $('verdict-failure').onclick=()=>{verdict=verdict==='failure'?'unreviewed':'failure';setVerdictUI()};
 $('save').onclick=async()=>{
   if(!cur)return;
-  const r=await fetch('/api/apps/'+cur.id,{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({verdict,notes:$('notes').value})});
-  const j=await r.json();
-  $('saved').textContent=r.ok?'saved':'error: '+j.error;
-  if(r.ok){Object.assign(cur,j);await load()}
+  try{const j=await send('POST','/api/attempts/'+cur.id,{verdict,notes:$('notes').value});
+    $('saved').textContent='saved';Object.assign(cur,j);all=await api('/api/attempts');renderSide();
+  }catch(err){$('saved').textContent='error: '+err.message}
 };
 load();
 </script></body></html>

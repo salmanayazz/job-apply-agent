@@ -2,6 +2,7 @@
 """Self test for simplify_autofill.py and page_capture.py on throwaway pages (own headless Firefox; see
 selftest_lib.py). The fake Simplify panel sits in a CLOSED shadow root, as the real add-on's does: page scripts
 cannot see into it, the browser's locators can."""
+import json
 import os
 import subprocess
 import sys
@@ -51,5 +52,23 @@ try:
     T.check('page_capture saves the page with its CSS inlined, without scripts or handlers',
             p.returncode == 0 and 'CAPTURED TEXT' in html and 'rgb(1, 2, 3)' in html and '<script' not in html
             and 'onclick' not in html and '<base href=' in html, p.stdout + p.stderr + html[:300])
+
+    # attempt.py posting: the employer's posting page goes into the current attempt's folder
+    from selftest_lib import Server
+    srv = Server({'/jobs/42': '<title>SWE Intern</title><nav>Home Jobs</nav><h1>Software Engineering Intern</h1>'
+                              '<p>About the role: build reliable services.</p><ul><li>Python</li><li>Go</li></ul>'
+                              '<script>tracking()</script>'})
+    post = T.open(url=srv.url('/jobs/42'), wait=1.5)
+    subprocess.run([sys.executable, os.path.join(HERE, 'budget.py'), 'start', '--listing', 'https://jobright.ai/jobs/info/' + 'd' * 24,
+                    '--name', 'Acme - SWE Intern', '--run-log', '2026-11-21T00-00-00Z.jsonl'], capture_output=True, text=True, env=T.env)
+    p = subprocess.run([sys.executable, os.path.join(HERE, 'attempt.py'), 'posting', '--tab', post.id],
+                       capture_output=True, text=True, env=T.env, timeout=120)
+    m = json.loads(subprocess.run([sys.executable, os.path.join(HERE, 'attempt.py'), 'show'], capture_output=True, text=True, env=T.env).stdout or 'null') or {}
+    d = os.path.join(T.env['JOB_APPS_RECORDS'], m.get('id', 'x'))
+    txt = open(os.path.join(d, 'posting.txt'), encoding='utf-8').read() if os.path.exists(os.path.join(d, 'posting.txt')) else ''
+    T.check('attempt.py posting saves the page and its description text into the attempt',
+            p.returncode == 0 and 'build reliable services' in txt and '- Python' in txt and 'tracking()' not in txt
+            and m.get('posting_url') == srv.url('/jobs/42') and m.get('run') == '2026-11-21T00-00-00Z', p.stdout + p.stderr + txt[:300])
+    srv.stop()
 finally:
     T.finish()

@@ -618,7 +618,7 @@ def cmd_upload(sess, args):
         base, tag, after['count'] if after['count'] >= 0 else 'no longer present (replaced by the page)',
         'shows' if shows else 'does NOT show', ', with a remove control' if after['remove'] else ''))
     metrics.log('upload', ok, host=browser.host_of(fr.url), files=after['count'], shows=shows)
-    answers.log('set', cmd='upload', label=before['label'][:120], value=base, shown='attached' if ok else 'not attached', ok=ok,
+    answers.log('set', cmd='upload', label=before['label'][:120], value=base, path=os.path.abspath(args.file), shown='attached' if ok else 'not attached', ok=ok,
                 host=browser.host_of(fr.url))
     if not ok:
         print('ERROR: the page shows no sign it took the file. Take a screenshot; check this is the right slot '

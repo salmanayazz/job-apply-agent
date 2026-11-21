@@ -1,19 +1,72 @@
 """HTTP server for the review UI (127.0.0.1 only). Standard library only."""
+import ipaddress
 import json
 import os
 import re
+import socket
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import store
 
 STATIC = os.path.join(store.HERE, 'static')
+AID = r'(\d{8}T\d{6}Z_[0-9a-f]{12})'
+# third-party HTML: no scripts, no network except images and fonts the page links to, no forms
+POSTING_CSP = ("default-src 'none'; img-src data: https: http:; style-src 'unsafe-inline' data: https: http:; "
+               "font-src data: https: http:; media-src data:; form-action 'none'; sandbox allow-popups allow-popups-to-escape-sandbox")
+
+
+OPEN = [False]  # serve(..., open_all=True): any client address and any Host name (DNS names work)
+EXTRA_HOSTS = []  # serve(..., allow_hosts=[...]): DNS names you chose, e.g. 'jobs.home.arpa', or '.home.arpa' for a whole domain
+CGNAT = ipaddress.ip_network('100.64.0.0/10')  # Tailscale and similar VPNs hand out these
+
+
+def private_client(addr):
+    """Loopback, RFC 1918, link-local, IPv6 ULA, or a CGNAT/VPN address: never the open internet."""
+    try:
+        ip = ipaddress.ip_address(addr.split('%')[0])
+    except ValueError:
+        return False
+    if getattr(ip, 'ipv4_mapped', None):
+        ip = ip.ipv4_mapped
+    return ip.is_loopback or ip.is_private or ip.is_link_local or (ip.version == 4 and ip in CGNAT)
+
+
+def allowed_host(host_header):
+    """The Host header must name this machine (an IP address, localhost, or its own host name). A public site that
+    points its DNS name at a private address (DNS rebinding) sends its own name and is refused."""
+    h = (host_header or '').strip().lower()
+    h = h[1:h.index(']')] if h.startswith('[') and ']' in h else h.rsplit(':', 1)[0] if h.count(':') == 1 else h
+    if not h:
+        return False
+    try:
+        ipaddress.ip_address(h)
+        return True
+    except ValueError:
+        pass
+    h = h.rstrip('.')
+    for name in EXTRA_HOSTS:
+        name = name.strip().lower().rstrip('.')
+        if name == '*' or name and (h == name or (name.startswith('.') and h.endswith(name))):
+            return True
+    me = socket.gethostname().lower()
+    return h in ('localhost', me, me + '.local', me + '.lan', socket.getfqdn().lower())
 
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
+
+    def refuse(self):
+        """True (and a 403 sent) when the client is outside the private network or the Host header is foreign."""
+        if OPEN[0] or (private_client(self.client_address[0]) and allowed_host(self.headers.get('Host'))):
+            return False
+        self.send(403, {'error': 'only clients on the private network, addressing this machine by IP or host name; '
+                                 'add a DNS name with serve --allow-host NAME',
+                        'host': self.headers.get('Host'), 'client': self.client_address[0]})
+        return True
 
     def send(self, code, body, ctype='application/json', extra=None):
         if isinstance(body, (dict, list)) or body is None:
@@ -24,57 +77,98 @@ class H(BaseHTTPRequestHandler):
         self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(len(body)))
         self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Cache-Control', 'no-store')
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
     def do_GET(self):
-        path = self.path.split('?')[0]
+        if self.refuse():
+            return
+        u = urlsplit(self.path)
+        path, q = u.path, {k: v[0] for k, v in parse_qs(u.query).items()}
         try:
             if path in ('/', '/index.html'):
                 with open(os.path.join(STATIC, 'index.html'), 'rb') as f:
                     return self.send(200, f.read(), 'text/html; charset=utf-8')
-            if path == '/api/apps':
-                q = self.path.partition('?')[2]
-                v = q.split('verdict=')[1].split('&')[0] if 'verdict=' in q else None
-                return self.send(200, store.list_apps(v))
-            m = re.fullmatch(r'/api/apps/([0-9a-f]{12})', path)
+            if path == '/api/rounds':
+                return self.send(200, {'rounds': store.rounds(), 'totals': store.totals()})
+            if path == '/api/attempts':
+                return self.send(200, store.attempts(q.get('run'), q.get('q'), q.get('status')))
+            m = re.fullmatch('/api/attempts/' + AID, path)
             if m:
                 return self.send(200, store.get(m.group(1)))
-            m = re.fullmatch(r'/apps/([0-9a-f]{12})/(page\.html|resume\.pdf)', path)
+            m = re.fullmatch('/attempts/' + AID + r'/(posting\.html|resume\.pdf)', path)
             if m:
                 f = os.path.join(store._dir(m.group(1)), m.group(2))
                 if not os.path.exists(f):
-                    return self.send(404, {'error': 'not captured yet'})
+                    return self.send(404, {'error': 'not recorded for this attempt'})
                 with open(f, 'rb') as fh:
                     data = fh.read()
-                if m.group(2) == 'page.html':  # third-party HTML: no scripts, no network, no forms
-                    return self.send(200, data, 'text/html; charset=utf-8', {
-                        'Content-Security-Policy': "default-src 'none'; img-src data:; style-src 'unsafe-inline' data:; "
-                                                   "font-src data:; media-src data:"})
+                if m.group(2) == 'posting.html':
+                    return self.send(200, data, 'text/html; charset=utf-8', {'Content-Security-Policy': POSTING_CSP})
                 return self.send(200, data, 'application/pdf', {'Content-Disposition': 'inline'})
             return self.send(404, {'error': 'not found'})
         except store.Err as e:
             return self.send(404, {'error': str(e)})
 
+    def _body(self):
+        # JSON only: a cross-site page cannot send this content type without a preflight, which this server never grants
+        if (self.headers.get('Content-Type') or '').split(';')[0].strip().lower() != 'application/json':
+            raise store.Err('send Content-Type: application/json')
+        n = int(self.headers.get('Content-Length') or 0)
+        return json.loads(self.rfile.read(n) or b'{}')
+
     def do_POST(self):
-        m = re.fullmatch(r'/api/apps/([0-9a-f]{12})', self.path.split('?')[0])
-        if not m:
-            return self.send(404, {'error': 'not found'})
+        if self.refuse():
+            return
+        path = urlsplit(self.path).path
         try:
-            n = int(self.headers.get('Content-Length') or 0)
-            body = json.loads(self.rfile.read(n) or b'{}')
-            return self.send(200, store.set_review(m.group(1), body.get('verdict'), body.get('notes')))
+            body = self._body()
+            m = re.fullmatch('/api/attempts/' + AID, path)
+            if m:
+                return self.send(200, store.set_review(m.group(1), body.get('verdict'), body.get('notes')))
+            m = re.fullmatch('/api/attempts/' + AID + '/reapply', path)
+            if m:
+                return self.send(200, store.request_reapply(m.group(1), body.get('note') or ''))
+            if path == '/api/refresh':
+                return self.send(200, {'created': store.refresh(force=True)})
+            return self.send(404, {'error': 'not found'})
+        except (store.Err, ValueError) as e:
+            return self.send(400, {'error': str(e)})
+
+    def do_DELETE(self):
+        if self.refuse():
+            return
+        path = urlsplit(self.path).path
+        try:
+            self._body()
+            m = re.fullmatch('/api/attempts/' + AID + '/reapply', path)
+            if m:
+                return self.send(200, store.cancel_reapply(m.group(1)))
+            return self.send(404, {'error': 'not found'})
         except (store.Err, ValueError) as e:
             return self.send(400, {'error': str(e)})
 
 
-def make(port):
-    return ThreadingHTTPServer(('127.0.0.1', port), H)
+def make(port, host='127.0.0.1'):
+    return ThreadingHTTPServer((host, port), H)
 
 
-def serve(port=8765):
-    store.sync()
-    print(json.dumps({'serving': 'http://127.0.0.1:%d' % port}), flush=True)
-    make(port).serve_forever()
+def serve(port=8765, host='127.0.0.1', open_all=False, allow_hosts=()):
+    OPEN[0] = open_all
+    EXTRA_HOSTS[:] = list(allow_hosts or ())
+    store.refresh(force=True)
+    urls = ['http://127.0.0.1:%d' % port]
+    if host not in ('127.0.0.1', 'localhost'):
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect(('10.255.255.255', 1))  # no packet is sent: just picks the LAN interface
+            urls.append('http://%s:%d' % (s.getsockname()[0], port))
+            s.close()
+        except OSError:
+            pass
+        urls.append('http://%s:%d' % (socket.gethostname(), port))
+    print(json.dumps({'serving': urls, 'listening_on': host, 'clients': 'anyone who can reach the port' if open_all else 'private network only'}), flush=True)
+    make(port, host).serve_forever()

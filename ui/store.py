@@ -1,161 +1,213 @@
-"""Core of the application review UI. Standard library only.
+"""Core of the review UI: rounds (one per run log) and the attempts in them. Standard library only.
 
-Everything (CLI, HTTP API, web page) goes through this module.
-Source of truth for *what was applied to*: scripts/data/applied_jobs.txt (read-only here).
-Our own state lives in ui/data/apps/<id>/ (meta.json, page.html, resume.pdf).
+Everything (CLI, HTTP API, web page) goes through this module. The attempts themselves are written by the run
+(scripts/attempt.py: one folder per attempt in ~/run_logs/applications/); this module only reads them, plus the
+review fields (verdict, notes), manual posting captures, and reapply requests (scripts/reapply.py).
 """
 import email
 import email.policy
-import hashlib
 import html
-import json
 import os
 import re
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import base64
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.join(os.path.dirname(HERE), 'scripts')
-SRC_DIR = os.environ.get('JOB_APPS_DATA_DIR') or os.path.join(SCRIPTS, 'data')
-APPLIED = os.path.join(SRC_DIR, 'applied_jobs.txt')
 sys.path.insert(0, SCRIPTS)
-import portfolio  # noqa: E402  resume.tex in professional-portfolio is the resume source
-DEFAULT_RESUME = portfolio.RESUME_PDF
-UI_DATA = os.environ.get('JOB_APPS_UI_DATA') or os.path.join(HERE, 'data')
-APPS = os.path.join(UI_DATA, 'apps')
+import attempt  # noqa: E402
+import answers  # noqa: E402
+import reapply  # noqa: E402
+
 VERDICTS = ('unreviewed', 'success', 'failure')
+GROUPS = ('APPLIED', 'FAILED', 'UNCONFIRMED', 'BLOCKED', 'SKIPPED', 'IN PROGRESS', 'OTHER')
+ID_RX = attempt.ID_RX
+html_to_text = attempt.html_to_text
+_imported = [0.0]
+_lock = threading.Lock()
 
 
 class Err(Exception):
     pass
 
 
-def _dir(app_id):
-    if not re.fullmatch(r'[0-9a-f]{12}', app_id or ''):
-        raise Err('bad id: %r' % app_id)
-    return os.path.join(APPS, app_id)
+def _dir(aid):
+    if not ID_RX.match(aid or ''):
+        raise Err('bad id: %r' % (aid,))
+    return attempt.folder(aid)
 
 
-def _write_json(path, obj):
-    tmp = path + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as f:
-        json.dump(obj, f, indent=2, ensure_ascii=False)
-    os.replace(tmp, path)
+def refresh(force=False):
+    """Bring older run log lines in as attempts (at most once a minute unless forced). Returns the number created."""
+    with _lock:
+        if not force and time.time() - _imported[0] < 60:
+            return 0
+        _imported[0] = time.time()
+        return attempt.import_history()
 
 
-def app_id_for(url):
-    return hashlib.sha1(url.strip().encode()).hexdigest()[:12]
+def group(m):
+    s = (m.get('status') or '').upper()
+    if s == 'BLOCKED' and (m.get('reason') or '').lower().startswith('prescreen'):
+        return 'SKIPPED'
+    return s if s in GROUPS else 'OTHER'  # older run logs: NOT_ATTEMPTED, INCOMPLETE and the like
 
 
-def sync():
-    """Create meta.json for new lines of applied_jobs.txt. Never touches verdict/notes. Returns count added."""
-    os.makedirs(APPS, exist_ok=True)
-    added = 0
-    if not os.path.exists(APPLIED):
-        return 0
-    with open(APPLIED, encoding='utf-8') as f:
-        for line in f:
-            parts = [p.strip() for p in line.rstrip('\n').split('|')]
-            # time | company | role | listing url | url key | role key   (role may not contain '|')
-            if len(parts) < 4 or not parts[3].startswith('http'):
-                continue
-            aid = app_id_for(parts[3])
-            d = _dir(aid)
-            if os.path.exists(os.path.join(d, 'meta.json')):
-                continue
-            os.makedirs(d, exist_ok=True)
-            _write_json(os.path.join(d, 'meta.json'), {
-                'id': aid, 'applied_at': parts[0], 'company': parts[1], 'role': parts[2],
-                'url': parts[3], 'verdict': 'unreviewed', 'notes': '',
-                'snapshot_at': None, 'resume_at': None, 'updated_at': None})
-            added += 1
-    return added
+def _files(m):
+    d = attempt.folder(m['id'])
+    return {'has_posting': os.path.exists(os.path.join(d, 'posting.html')),
+            'has_resume': os.path.exists(os.path.join(d, 'resume.pdf'))}
 
 
-def _load(aid):
-    p = os.path.join(_dir(aid), 'meta.json')
-    if not os.path.exists(p):
-        raise Err('no such application: %s' % aid)
-    with open(p, encoding='utf-8') as f:
-        m = json.load(f)
-    d = _dir(aid)
-    m['has_page'] = os.path.exists(os.path.join(d, 'page.html'))
-    m['has_resume'] = os.path.exists(os.path.join(d, 'resume.pdf'))
-    return m
+SUMMARY = ('id', 'run', 'company', 'role', 'location', 'country', 'status', 'reason', 'started', 'finished', 'minutes',
+           'verdict', 'url_key')
 
 
-def list_apps(verdict=None):
-    sync()
+def _summary(m, pend):
+    s = {k: m.get(k) for k in SUMMARY}
+    s['group'] = group(m)
+    s['reapply'] = 'pending' if m.get('url_key') in pend else None
+    s.update(_files(m))
+    return s
+
+
+def _all():
+    refresh()
+    return attempt.all_meta()
+
+
+def _when(m):
+    return m.get('finished') or m.get('started') or ''
+
+
+def attempts(run=None, q=None, status=None):
+    pend = reapply.pending()
+    words = (q or '').lower().split()
     out = []
-    for aid in sorted(os.listdir(APPS)):
-        if os.path.exists(os.path.join(APPS, aid, 'meta.json')):
-            m = _load(aid)
-            if verdict is None or m['verdict'] == verdict:
-                out.append(m)
-    out.sort(key=lambda m: m['applied_at'], reverse=True)
+    for m in _all():
+        if run and m.get('run') != run:
+            continue
+        if status and group(m) != status.upper():
+            continue
+        hay = ' '.join(str(m.get(k) or '') for k in ('company', 'role', 'location')).lower()
+        if any(w not in hay for w in words):
+            continue
+        out.append(_summary(m, pend))
+    out.sort(key=_when, reverse=True)
     return out
 
 
-def html_to_text(s):
-    s = re.sub(r'(?is)<(script|style|noscript|svg)\b.*?</\1>', ' ', s)
-    s = re.sub(r'(?i)<br\s*/?>|</(p|div|li|h[1-6]|tr|section)>', '\n', s)
-    s = re.sub(r'(?s)<[^>]+>', ' ', s)
-    s = html.unescape(s)
-    s = re.sub(r'[ \t\r\f\v]+', ' ', s)
-    return re.sub(r'\n\s*\n+', '\n', s).strip()
+def rounds():
+    by = {}
+    for a in attempts():
+        r = by.setdefault(a['run'] or '', {'run': a['run'] or '', 'started': attempt.run_start(a['run'] or '') or None,
+                                           'total': 0, 'counts': {g: 0 for g in GROUPS}})
+        r['total'] += 1
+        r['counts'][a['group']] += 1
+    out = sorted(by.values(), key=lambda r: r['started'] or '', reverse=True)
+    return out
+
+
+def totals():
+    c = {g: 0 for g in GROUPS}
+    for a in attempts():
+        c[a['group']] += 1
+    tried = c['APPLIED'] + c['FAILED'] + c['UNCONFIRMED'] + c['BLOCKED']
+    return {'counts': c, 'total': sum(c.values()), 'rounds': len(rounds()),
+            'success_rate': round(100.0 * c['APPLIED'] / tried, 1) if tried else None}
+
+
+def _answers(path):
+    if not path or not os.path.exists(path):
+        return None
+    pages, actions, outcome = [], [], None
+    for r in answers.read(path):
+        k = r.get('kind')
+        if k == 'snapshot':
+            pages.append({'ts': r.get('ts'), 'title': r.get('title', ''), 'url': r.get('url', ''), 'host': r.get('host', ''),
+                          'fields': [{'label': f.get('label', ''), 'value': f.get('value'), 'required': bool(f.get('required'))}
+                                     for f in r.get('fields', [])]})
+        elif k == 'set':
+            actions.append({key: r.get(key) for key in ('ts', 'cmd', 'label', 'question', 'value', 'shown', 'host', 'ok')})
+        elif k == 'outcome':
+            outcome = {key: r.get(key) for key in ('ts', 'status', 'reason')}
+    return {'pages': pages, 'actions': actions, 'outcome': outcome}
+
+
+def _load(aid):
+    m = attempt.load(aid) if ID_RX.match(aid or '') else None
+    if m is None:
+        raise Err('no such attempt: %s' % aid)
+    return m
 
 
 def get(aid, text=True):
-    sync()
     m = _load(aid)
+    m.update(_files(m))
+    m['group'] = group(m)
+    pend = reapply.pending()
+    m['reapply'] = pend.get(m.get('url_key')) if m.get('url_key') else None
+    m['other_attempts'] = [{k: o.get(k) for k in ('id', 'run', 'status', 'started')} | {'group': group(o)}
+                           for o in sorted(attempt.all_meta(), key=_when)
+                           if o['id'] != aid and o.get('url_key') and o.get('url_key') == m.get('url_key')]
     if text:
-        d = _dir(aid)
-        if m['has_page']:
-            with open(os.path.join(d, 'page.html'), encoding='utf-8', errors='replace') as f:
-                m['page_text'] = html_to_text(f.read())
-        else:
-            m['page_text'] = None
-        m['resume_text'] = portfolio.resume_text()
+        p = os.path.join(_dir(aid), 'posting.txt')
+        m['posting_text'] = open(p, encoding='utf-8', errors='replace').read() if os.path.exists(p) else None
+        m['answers'] = _answers(m.get('answers_file'))
     return m
 
 
 def set_review(aid, verdict=None, notes=None):
-    m = _load(aid)
+    _load(aid)
+    f = {'review_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}
     if verdict is not None:
         if verdict not in VERDICTS:
             raise Err('verdict must be one of %s' % ', '.join(VERDICTS))
-        m['verdict'] = verdict
+        f['verdict'] = verdict
     if notes is not None:
-        m['notes'] = notes
-    m['updated_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
-    m.pop('has_page', None)
-    m.pop('has_resume', None)
-    _write_json(os.path.join(_dir(aid), 'meta.json'), m)
-    return _load(aid)
+        f['notes'] = str(notes)[:20000]
+    attempt.update(aid, **f)
+    return get(aid, text=False)
 
 
-def _touch(aid, key):
+def request_reapply(aid, note=''):
     m = _load(aid)
-    m[key] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
-    m.pop('has_page', None)
-    m.pop('has_resume', None)
-    _write_json(os.path.join(_dir(aid), 'meta.json'), m)
+    if not (m.get('url_key') or '').startswith('http'):
+        raise Err('this attempt has no listing URL, so it cannot be queued again')
+    if not m.get('role_key'):
+        raise Err('this attempt has no role key (company|title|location), so it cannot be queued again')
+    try:
+        reapply.add(m['url_key'], m['role_key'], m.get('company') or '', m.get('role') or '', m.get('location') or '',
+                    m.get('country') or '', m.get('listing_url') or m['url_key'], note, aid)
+    except (ValueError, SystemExit) as e:
+        raise Err(str(e))
+    return get(aid, text=False)
 
 
-def attach_resume(aid, path=None):
+def cancel_reapply(aid):
+    m = _load(aid)
+    try:
+        reapply.cancel(m.get('url_key') or '')
+    except SystemExit as e:
+        raise Err(str(e))
+    return get(aid, text=False)
+
+
+def attach_resume(aid, path):
     _load(aid)
-    src = os.path.expanduser(path or DEFAULT_RESUME)
+    src = os.path.expanduser(path or '')
     if not os.path.isfile(src):
         raise Err('resume file not found: %s' % src)
     shutil.copyfile(src, os.path.join(_dir(aid), 'resume.pdf'))
-    _touch(aid, 'resume_at')
-    return _load(aid)
+    attempt.update(aid, resume_from='attached after the run: %s' % os.path.basename(src))
+    return get(aid, text=False)
 
 
-# ---- job page snapshot -------------------------------------------------------
+# ---- manual posting capture (for attempts the run did not save one for) ----------------------------------------------
 
 _URL_ATTR = re.compile(r'''(?is)(\b(?:src|href|poster|data-src)\s*=\s*)(["'])(.*?)\2''')
 _CSS_URL = re.compile(r'''url\(\s*(["']?)(.*?)\1\s*\)''', re.I)
@@ -205,7 +257,6 @@ def mhtml_to_html(mhtml_bytes):
     page = _SCRIPT.sub('', page)
     page = re.sub(r'(?i)<meta[^>]+http-equiv=["\']?(content-security-policy|refresh)[^>]*>', '', page)
 
-    # inline stylesheets
     def link(m):
         tag = m.group(0)
         if not re.search(r'(?i)rel=["\']?stylesheet', tag):
@@ -237,40 +288,30 @@ def mhtml_to_html(mhtml_bytes):
     return page
 
 
-def save_page(aid, page_html):
-    _load(aid)
-    with open(os.path.join(_dir(aid), 'page.html'), 'w', encoding='utf-8') as f:
-        f.write(page_html)
-    _touch(aid, 'snapshot_at')
-    return _load(aid)
-
-
-def snapshot(aid, html_file=None, tab=None, navigate=True):
-    """Capture the job page of application `aid`. Either from an HTML/MHTML file or from the agent browser (scripts/page_capture.py)."""
+def snapshot(aid, html_file=None, tab=None, navigate=True, url=None):
+    """Save the job posting of attempt `aid` from an HTML/MHTML file, or from the agent browser (scripts/page_capture.py)."""
     m = _load(aid)
     if html_file:
         with open(os.path.expanduser(html_file), 'rb') as f:
             raw = f.read()
         if raw.lstrip()[:5].lower() == b'from:' or b'MIME-Version' in raw[:2000]:
-            return save_page(aid, mhtml_to_html(raw))
-        return save_page(aid, raw.decode('utf-8', 'replace'))
-    sys.path.insert(0, SCRIPTS)
+            page = mhtml_to_html(raw)
+        else:
+            page = raw.decode('utf-8', 'replace')
+        attempt.store_posting(aid, page, url or attempt.page_url(page) or m.get('posting_url'))
+        return get(aid, text=False)
     import browser
+    target = url or m.get('posting_url') or m.get('apply_url') or m.get('listing_url')
     fd, out = tempfile.mkstemp(suffix='.html')
     os.close(fd)
     try:
-        argv = ['--out', out, '--tab', str(tab if tab is not None else 0)] + (['--url', m['url']] if navigate else [])
+        argv = ['--out', out, '--tab', str(tab if tab is not None else 0)] + (['--url', target] if navigate and target else [])
         code, msg = browser.dispatch('page_capture', argv)  # runs in the browser daemon (scripts/page_capture.py)
         if code != 0:
             raise Err('capture from the agent browser failed: %s' % msg.strip()[-300:])
         with open(out, encoding='utf-8') as f:
-            return save_page(aid, f.read())
+            page = f.read()
+        attempt.store_posting(aid, page)
+        return get(aid, text=False)
     finally:
         os.unlink(out)
-
-
-def next_unreviewed():
-    for m in reversed(list_apps()):  # oldest first
-        if m['verdict'] == 'unreviewed':
-            return m
-    return None

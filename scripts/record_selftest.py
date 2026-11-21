@@ -9,7 +9,8 @@ import shutil
 HERE = os.path.dirname(os.path.abspath(__file__))
 tmp = tempfile.mkdtemp(prefix='rec_test_', dir='/home/hermes/scratch')
 env = dict(os.environ, JOB_APPS_DATA_DIR=tmp + '/data', JOB_APPS_LOCK=tmp + '/lock', JOB_APPS_EVENTS=tmp + '/events.jsonl',
-           JOB_APPS_ANSWERS=tmp + '/answers', JOB_APPS_LISTING=tmp + '/current_listing.json')  # never touch the real metrics log
+           JOB_APPS_ANSWERS=tmp + '/answers', JOB_APPS_LISTING=tmp + '/current_listing.json',
+           JOB_APPS_RECORDS=tmp + '/applications', JOB_APPS_RUN_LOGS=tmp + '/run_logs')  # never touch the real metrics log
 res = []
 
 
@@ -69,6 +70,36 @@ check('has returns none for an unknown key', out == 'none', out)
 n0 = len(lines('attempted_jobs.txt'))
 rc, out = run('write', 'BLOCKED', '--url-key', 'https://jobright.ai/jobs/info/6afa63e6a68705504bebbb5', '--role-key', 'a|b|c', '--reason', 'x')
 check('a cut-short Jobright listing id is refused and nothing is written', rc != 0 and '24 hex' in out and len(lines('attempted_jobs.txt')) == n0, out)
+
+# attempt folders: budget.py start creates one, record.py write finishes it and keeps the uploaded resume
+def py(code):
+    p = subprocess.run([sys.executable, '-c', 'import sys; sys.path.insert(0, %r)\n' % HERE + code], capture_output=True, text=True, env=env)
+    return (p.stdout + p.stderr).strip()
+
+
+L = 'https://jobright.ai/jobs/info/6b00f683a512f514bbde1bb5'
+p = subprocess.run([sys.executable, os.path.join(HERE, 'budget.py'), 'start', '--listing', L, '--name', 'Acme - SWE Intern',
+                    '--run-log', '2026-11-21T05-35-41Z.jsonl', '--location', 'Toronto, ON'], capture_output=True, text=True, env=env)
+check('budget.py start creates the attempt', 'attempt 2026' in p.stdout, p.stdout + p.stderr)
+os.makedirs(tmp + '/variants/2028-04')
+open(tmp + '/variants/2028-04/resume.pdf', 'wb').write(b'%PDF-1.4 variant')
+py("import answers; answers.log('set', cmd='upload', label='Resume/CV', value='resume.pdf', path=%r, ok=True)" % (tmp + '/variants/2028-04/resume.pdf'))
+rc, out = run('write', 'APPLIED', '--url-key', L, '--role-key', 'Acme|SWE Intern|Toronto, ON', '--company', 'Acme', '--role', 'SWE Intern',
+              '--listing-url', 'https://boards.greenhouse.io/acme/jobs/1', '--reason', 'confirmation seen', '--run-log', tmp + '/run3.jsonl', '--listing', 'Acme - SWE Intern')
+m = _j.loads(py("import attempt, json; print(json.dumps(attempt.load(attempt.current_id())))") or 'null') or {}
+check('the attempt is finished with status, run and apply URL', m.get('status') == 'APPLIED' and m.get('run') == '2026-11-21T05-35-41Z'
+      and m.get('apply_url') == 'https://boards.greenhouse.io/acme/jobs/1' and m.get('country') == 'CANADA' and m.get('minutes') is not None, m)
+check('the uploaded resume file is copied into the attempt', os.path.exists(os.path.join(tmp, 'applications', m.get('id', 'x'), 'resume.pdf'))
+      and open(os.path.join(tmp, 'applications', m.get('id', 'x'), 'resume.pdf'), 'rb').read() == b'%PDF-1.4 variant', m)
+j = _j.loads(lines('../run3.jsonl')[0]) if lines('../run3.jsonl') else {}
+check('the run log line names the attempt', j.get('attempt') == m.get('id'), j)
+rc, out = run('write', 'BLOCKED', '--url-key', 'https://example.com/jobs/9', '--role-key', 'beta|dev intern|seattle wa', '--attempts', '2',
+              '--reason', 'prescreen CITIZEN', '--run-log', tmp + '/run3.jsonl', '--listing', 'Beta - Dev Intern')
+j = _j.loads(lines('../run3.jsonl')[-1])
+m2 = _j.loads(py("import attempt, json; print(json.dumps(attempt.load(%r)))" % j.get('attempt', '')) or 'null') or {}
+check('a listing never started (prescreen) still gets its own attempt', m2.get('status') == 'BLOCKED' and m2.get('company') == 'Beta'
+      and m2.get('country') == 'US' and m2.get('id') != m.get('id'), m2)
+
 shutil.rmtree(tmp, ignore_errors=True)
 print('\nSUMMARY: %d passed, %d failed' % (sum(res), len(res) - sum(res)))
 sys.exit(0 if all(res) else 1)

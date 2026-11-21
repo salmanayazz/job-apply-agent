@@ -22,6 +22,8 @@ Skip rules (only things the parent or subagent would block anyway):
   US_SCHOOL    US listing requires enrollment at a school located in the United States (applicant attends SFU, Canada).
   GRAD_DATE    Jobright's 'Graduate by <term> <year>' is before the earliest graduation in the profile's range.
 Rows from other sources (Simplify, direct ATS links) are passed through as UNSCREENED.
+Pending reapply requests (reapply.py, the review UI's Reapply button) are read in as the first queue rows (source
+'reapply', idx 0) even when queue.tsv lacks them; they are never screened, and records older than the request are ignored.
 Queue format (tab separated): idx country company title location url posted source url_key role_key
 """
 import argparse
@@ -37,6 +39,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.environ.get('JOB_APPS_DATA_DIR') or os.path.join(HERE, 'data')
 QUEUE = '/home/hermes/scratch/queue.tsv'
 import portfolio  # noqa: E402
+import reapply  # noqa: E402  owner requests to try a listing again (review UI)
 RESUME = portfolio.RESUME_TEX
 MONTHS = {m: i for i, m in enumerate(['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'], 1)}
 # Last month of each term, used for 'Graduate by <term> <year>'.
@@ -95,23 +98,35 @@ def records():
         lines = open(os.path.join(DATA, 'attempted_jobs.txt'), encoding='utf-8', errors='ignore').read().splitlines()
     except FileNotFoundError:
         lines = []
+    asked = {k: r['ts'] for k, r in reapply.pending().items()}
     for line in lines:
         p = [x.strip() for x in line.split(' | ')]
         if len(p) < 6:
             continue
+        if url_key(p[1]) in asked and p[0] <= asked[url_key(p[1])]:
+            continue  # the owner asked to try it again: records from before the request do not count
         by_url[url_key(p[1])] = p
         rows.append((p[0], norm(p[2].split('|')[0])))
     return by_url, rows
 
 
 def read_queue(path):
-    out = []
-    for line in open(path, encoding='utf-8', errors='ignore'):
+    """The queue rows, with the owner's pending reapply requests (reapply.py) first."""
+    out = reapply.queue_rows()
+    asked = {r['uk'] for r in out}
+    try:
+        lines = open(path, encoding='utf-8', errors='ignore').read().splitlines()
+    except FileNotFoundError:
+        lines = []
+    for line in lines:
         f = line.rstrip('\n').split('\t')
         if len(f) < 10 or not f[0].strip().isdigit():
             continue
+        uk = url_key(f[8] or f[5])
+        if uk in asked:
+            continue
         out.append(dict(idx=int(f[0]), country=f[1], company=f[2], title=f[3], location=f[4], url=f[5],
-                        posted=f[6], source=f[7], uk=url_key(f[8] or f[5]), rk=f[9]))
+                        posted=f[6], source=f[7], uk=uk, rk=f[9]))
     return out
 
 
@@ -194,6 +209,9 @@ def cmd_screen(a):
     skipped = []
     for row in read_queue(a.queue):
         if row['uk'] in by_url:
+            continue
+        if row['source'] == 'reapply':  # the owner chose to retry it: never screened out
+            print('OK\t%d\t%s\t%s\t%s' % (row['idx'], row['company'][:30], row['title'][:60], 'reapply requested by the owner'))
             continue
         jr, html = fetch_jobright(row['url'])
         verdict, reason = decide(row, jr, html, grad)
