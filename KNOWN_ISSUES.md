@@ -22,7 +22,7 @@ Only one application has gone through so far: Rivian/VW, Summer 2027 (2026-11-13
 - Roblox Greenhouse embed: recipe added to the rules; which URL form works is unknown.
 - Copart Workday create-account loop: rules now say to fill Verify New Password too. Cause not confirmed.
 - Email verification (Sage, T-Mobile, ASML, ByteDance): rules now use `gmail_otp.py`. Untested on a live run; it reads `secrets/gmail.env` (login confirmed 2026-11-20).
-- Still TODO in `applicant_profile.txt`: professional reference (True Rx). Amazon needs an `amazon.jobs` entry in the site password list.
+- Still TODO in `professional-portfolio/applicant_profile.txt`: professional reference (True Rx). Amazon needs an `amazon.jobs` entry in the site password list.
 - 2026-11-19: `clear_preventable.py --apply` removed 55 listings with fixable failures from `attempted_jobs.txt` so they are retried (backup: `data/attempted_jobs.txt.bak-*`).
 
 ## A4. Browser layer moved to Playwright (2026-11-20; mock-tested only)
@@ -42,16 +42,33 @@ Result: 1 APPLIED (Ralliant, Oracle), 2 UNCONFIRMED, 7 FAILED, 16 BLOCKED (10 by
 - **Vermeer (Workday)** stopped at 6 of 10 minutes because `budget.py` defaulted to 10 while the rules say 15. The default is now 15.
 - **Record keys:** three listings were recorded under a Jobright id cut short (Serval, apexanalytix, Shield). `record.py` now refuses ids that are not 24 hex characters. The old Serval and apexanalytix lines are still in `attempted_jobs.txt` under the wrong key, so those listings will be queued again.
 - **Prescreen:** T-Mobile's "authorized to work in the U.S. now and in the future" wording was not caught; the pattern now covers it.
-- **Owner decisions (2026-11-20):** accept arbitration agreements required to apply (Tesla); no objection to supporting U.S./allied defense work (Shield); valid driver's licence Yes (Neogen). Added to `applicant_profile.txt` and child_rules.md. The Tesla, Shield (both keys) and Neogen records were removed so they are retried (backup `attempted_jobs.txt.bak-20261120T192423Z`).
+- **Owner decisions (2026-11-20):** accept arbitration agreements required to apply (Tesla); no objection to supporting U.S./allied defense work (Shield); valid driver's licence Yes (Neogen). Added to `professional-portfolio/applicant_profile.txt` and application_prompt.md. The Tesla, Shield (both keys) and Neogen records were removed so they are retried (backup `attempted_jobs.txt.bak-20261120T192423Z`).
 
 ## A6. From the 2026-11-20 19:47Z run (fixes mock-tested only)
 
 Result: 3 APPLIED (Gastronomous, Ralliant AI, Lucid Infotainment), 7 FAILED, 41 BLOCKED. Uploads went 13 of 13 after the A5 fix. Tool fixes (Workday question dropdowns, multiselect categories, native selects, date boxes, native date input, clearing, `--nth`, Simplify re-click, link-only email detection) are in UI_EDGE_CASES.md.
-- **Rule gaps closed** (child_rules.md, ANSWERS): U.S. immigration-status questions (OPT/CPT: KLA, Relay, Tenstorrent), residence questions (AON3D Montreal, Imagine County), past-employer-type questions (BDO public accounting firm), follow-ups after a Yes/Other (Altera referrer, Shield 'Other', Insmed relative's name), and eligibility from Jobright tags (Meta was blocked on the tag 'No H1B' alone; an earlier run passed its eligibility check).
+- **Rule gaps closed** (application_prompt.md, ANSWERS): U.S. immigration-status questions (OPT/CPT: KLA, Relay, Tenstorrent), residence questions (AON3D Montreal, Imagine County), past-employer-type questions (BDO public accounting firm), follow-ups after a Yes/Other (Altera referrer, Shield 'Other', Insmed relative's name), and eligibility from Jobright tags (Meta was blocked on the tag 'No H1B' alone; an earlier run passed its eligibility check).
 - **Owner facts added (2026-11-20):** notice period 2 weeks (STERIS); unofficial transcript `professional-portfolio/SFU_TSCRPT_U.pdf` for required transcript slots only (Tenstorrent, Voleon). Melaleuca stays BLOCKED (drug-test consent).
 - **Re-queued:** 18 listings from this run (all of the above except iA, Melaleuca, CAPTCHA and eligibility blocks); backup `attempted_jobs.txt.bak-20261121T034808Z`.
 - **Not fixed:** ByteDance account creation is covered by a CAPTCHA (BLOCKED, correct); iA uses ADP Workforce Now and the agent ended in the employee registration flow.
 - The Lucid Infotainment APPLIED had a Simplify 'button not found' (the panel had already run); the application itself was confirmed.
+
+## A7. Runs of 2026-11-21 01:52Z and 03:39Z
+
+Result: 01:52Z 5 APPLIED (TAIT, Teradata, Tektronix, Danaher, Symbotic), 0 FAILED, 20 BLOCKED; 03:39Z 2 APPLIED (Ralliant, General Motors), 1 FAILED (Teradata redirect loop), 6 BLOCKED. Fixes: split code boxes, the dropdown category false alarm, `cookies --clear` for redirect loops, `record.py` refuses a `--debug-dir` that is not a folder (Palantir was recorded with the placeholder `DEBUG_DIR`; the real folder is `debug/20261121T035057Z_palantir-technologies`).
+- **Wrong block:** Mesirow was BLOCKED for graduating Apr 2028 when the posting asks for May 2028. The rule now treats the same term (within two months) as meeting it.
+- **Owner fact needed:** Axon asks about UK work authorization (legally authorized in the UK, sponsorship, right-to-work check); the profile only covers Canada and the US.
+- **Check by hand:** General Motors' 'currently pursuing your Bachelor' question was answered while the field showed "Bachelor's" (answers file `~/run_logs/answers/20261121T000000Z_unknown.jsonl`); the application was submitted.
+- Role-type filtering by subagents (Southwest Power Pool, STMicroelectronics, Brunswick, ByteDance Student Researcher recorded BLOCKED 'not a software engineering internship') follows the parent's role-type rule.
+
+## A8. Resume and graduation date (owner decisions 2026-11-21)
+
+- `scripts/data/resume_facts.txt` is gone: `professional-portfolio/resume.tex` is the only resume source (read directly, or as text with `scripts/portfolio.py --text`). `applicant_profile.txt` moved to `professional-portfolio/`.
+- Graduation: default **Apr 2028**, any of Dec 2027, Apr 2028, Aug 2028, Dec 2028, Apr 2029 when a posting needs it (profile 'Graduation range'). `scripts/resume_variant.py pick` chooses the date; the same date goes in every field and on the uploaded resume copy (`professional-portfolio/variants/<YYYY-MM>/resume.pdf`, only the date line changed). Earlier runs used Apr 2028 from `~/Documents/resume.pdf` (Nov 3), while `resume.tex` says Dec 2027.
+- Copies are built with tectonic 0.17.0 (`~/.local/bin/tectonic`, installed 2026-11-21; XeTeX, so the copies comment out the two pdfTeX-only unicode lines). All 5 built, one page, 98.9% fill; text identical to the master except the date. After editing `resume.tex`, run `resume_variant.py build` (a copy older than resume.tex counts as missing).
+- `~/Documents/resume.pdf` (Nov 3, Apr 2028) is stale and no longer used; Simplify's stored resume may be stale too, so the agent uploads the picked copy.
+- Re-queued 7 graduation blocks the range now meets (GCM Grosvenor, Tesla, Palantir, Qualcomm, Cadence x2, ServiceNow); backup `attempted_jobs.txt.bak-20261121T043234Z`. Blocks the range still cannot meet (graduate by 2026 or Spring 2027, Master's only, completed degree, class standing, U.S. school) stay.
+- Axon re-queued with the new 'other countries: not authorized' profile line.
 
 ## B. Things to check by hand
 
@@ -97,7 +114,7 @@ Result: 3 APPLIED (Gastronomous, Ralliant AI, Lucid Infotainment), 7 FAILED, 41 
 - Run outputs (host): `/opt/data/cron/output/1f3a651785fa/`
 - Run logs (VM): `/home/hermes/run_logs/`
 - Records (VM): `/home/hermes/job-apps/scripts/data/attempted_jobs.txt`, `applied_jobs.txt`
-- Rules the subagents follow: `/home/hermes/job-apps/prompts/child_rules.md`
+- Rules the subagents follow: `/home/hermes/job-apps/prompts/application_prompt.md`
 
 ---
 # Run of 2026-11-18 (job 1f3a651785fa, uncapped, 129 API calls, 83 min)

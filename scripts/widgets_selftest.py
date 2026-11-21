@@ -82,6 +82,18 @@ WDQ = """<!doctype html><title>WDQ</title><body>
   fill(['Job Board','Social Media'], false); document.body.appendChild(u); }</script>
 </body>"""
 
+# Run of 2026-11-21: a code split into six one-digit boxes (focus jumps to the first empty box and on after each digit),
+# and a dropdown that closes on a pick and shows it late while another list of options stays on the page.
+R3 = """<!doctype html><title>R3</title><body>
+<div id=otp><input maxlength=1 aria-label="Enter verification code digit 1 of six"><input maxlength=1 aria-label="Enter verification code digit 2 of six"><input maxlength=1 aria-label="Enter verification code digit 3 of six"><input maxlength=1 aria-label="Enter verification code digit 4 of six"><input maxlength=1 aria-label="Enter verification code digit 5 of six"><input maxlength=1 aria-label="Enter verification code digit 6 of six"></div>
+<script>const bx=[...document.querySelectorAll('[id=otp] input')];
+bx.forEach((b,i)=>{ b.addEventListener('focus',()=>{ const f=bx.findIndex(x=>!x.value); if (f>=0 && f<i) bx[f].focus(); });
+  b.addEventListener('input',()=>{ if (b.value && bx[i+1]) bx[i+1].focus(); }); });</script>
+<ul><li role=option>Always shown A</li><li role=option>Always shown B</li></ul>
+<button id=gd aria-haspopup=listbox aria-label="Gender" onclick="if(!document.getElementById('gl')){const u=document.createElement('ul');u.id='gl';u.setAttribute('role','listbox');
+ for(const t of ['Male','Female','Decline']){const li=document.createElement('li');li.setAttribute('role','option');li.textContent=t;li.onclick=()=>{u.remove(); setTimeout(()=>{document.getElementById('gd').innerText=t;},900);};u.appendChild(li);} document.body.appendChild(u);}">Select</button>
+</body>"""
+
 T = Harness()
 import answers as A  # noqa: E402  (after Harness: it points the answers files at the test folder)
 A.set_current('https://jobright.ai/jobs/info/' + 'a' * 24, 'Test Co - Widget Intern')
@@ -196,6 +208,12 @@ try:
                                       capture_output=True, text=True, env=T.env).stdout
     T.check('answers.py show prints the listing with its answers', 'Test Co - Widget Intern' in sh and 'SET' in sh and 'PAGE' in sh, sh[:600])
 
+    r3 = T.open(R3)
+    rc, o = r3.act('type', '--label', 'Enter verification code digit 1 of six', '--value', '482913')
+    T.check('code split into six boxes: the whole code typed on the first box fills every box', rc == 0 and r3.js("[...document.querySelectorAll('[id=otp] input')].map(x=>x.value).join('')") == '482913', o)
+    rc, o = r3.act('dropdown', '--label', 'Gender', '--value', 'Male')
+    T.check('dropdown that closes and shows the pick late is not taken for a category (other options on the page)', rc == 0 and 'category' not in o and r3.js("document.getElementById('gd').innerText") == 'Male', o)
+
     x = T.open(url=srv.url('/outer'), wait=2.5)
     T.check('test setup: the embed iframe really is cross-origin', x.js("document.getElementById('gh').contentDocument === null") is True)
     dom = x.dom()
@@ -212,10 +230,13 @@ try:
     T.check('click a button in a cross-origin iframe', rc == 0 and x.js("document.getElementById('xo').innerText", 'localhost') == 'EMBED-SUBMITTED', o)
     rc, o = x.act('wait', '--text', 'EMBED-SUBMITTED', '--timeout', '3')
     T.check('wait sees text inside a cross-origin iframe', rc == 0, o)
+    x.js("document.cookie = 'sess=1; path=/'")
+    rc, o = x.act('cookies', '--clear', '127.0.0.1')
+    T.check('cookies --clear deletes that site\'s cookies', rc == 0 and 'deleted 1 cookie' in o and x.js('document.cookie') == '', o)
     dom = x.dom('--text')
     T.check('inspector prints validation messages and the text of a cross-origin iframe',
             'ERROR / VALIDATION MESSAGES SHOWN:\n  Resume is required [in iframe localhost]' in dom and 'PAGE TEXT [in iframe localhost]' in dom, dom[-900:])
-    T.check('Chrome still up and no tab closed by the tools', T.page_count() == T.before + 4)
+    T.check('Chrome still up and no tab closed by the tools', T.page_count() == T.before + 5)
 finally:
     srv.stop()
     T.finish()

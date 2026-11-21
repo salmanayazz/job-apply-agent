@@ -6,7 +6,7 @@ For each Jobright detail page prints one line:
 FLAGS: TITLE_MASTERS, TITLE_PHD (title says Masters/PhD only), EDU_SNIPPET (qualification text mentions
 graduation, enrolled, degree level, or class year), NO_DATA (page had no qualification text).
 Snippets are the exact qualification sentences that mention graduation/enrollment/degree, so the agent can
-compare them with the resume dates in ~/job-apps/scripts/data/resume_facts.txt. This script never decides eligibility by itself.
+compare them with the resume dates in ~/job-apps/professional-portfolio/resume.tex. This script never decides eligibility by itself.
 """
 import json
 import re

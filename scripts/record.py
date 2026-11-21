@@ -112,6 +112,10 @@ def cmd_write(a):
     if not rk:
         raise SystemExit('ERROR: --role-key is required (company|title|location)')
     reason = clean(a.reason)
+    dd = clean(a.debug_dir)
+    if dd and not os.path.isdir(os.path.expanduser(dd)):
+        raise SystemExit('ERROR: --debug-dir %r is not a folder. Pass the exact folder diagnose.py printed (or leave it out); '
+                         'nothing was recorded.' % dd[:80])
     with Locked():
         last = newest_for(key)
         if last and last[3] == status:

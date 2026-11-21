@@ -24,6 +24,7 @@ Every command acts on the visible tab unless --tab N is given (N = index from `t
   dropdown --label "Phone Device Type" --list                     read the options first (opens, prints, closes); then pick from them
   dropdown --label "Phone Device Type" --value "Mobile"       custom (non-native) dropdown: opens it, waits for the options, clicks the match.
                                                               --value accepts alternatives: "British Columbia|BC". On failure it prints the options it saw.
+  cookies --clear DOMAIN                 delete that site's cookies (fixes a redirect loop from stale sign-in state)
   shot   [PATH] [--full]                 save a PNG screenshot (default /home/hermes/scratch/shot.png)
   wait   [--text T] [--sel CSS] [--seconds N] [--timeout 15]
 
@@ -303,6 +304,42 @@ def type_date(p, tg, value, date, args):
     print(browser.state_line(p))
 
 
+# A code split into one box per character (4 to 8 boxes that each take one character): the page moves focus to the
+# next box itself, so it is filled box by box with key presses and the joined result is checked.
+SPLIT_JS = r"""(e, k) => {
+  const one = x => x.tagName === 'INPUT' && x.type !== 'hidden' && (x.maxLength === 1 || /digit|character \d|char \d/i.test(x.getAttribute('aria-label') || ''));
+  if (!one(e)) return null;
+  const act = () => { let a = document.activeElement; while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement; return a; };
+  for (let g = e.parentElement, i = 0; i < 4 && g; i++, g = g.parentElement) {
+    const ins = [...g.querySelectorAll('input:not([type=hidden])')];
+    if (ins.length >= 4 && ins.length <= 8 && ins.every(one)) {
+      if (k !== null) { ins[k].focus(); if (ins[k].select) ins[k].select(); }
+      return {n: ins.length, focused: ins.indexOf(act()), joined: ins.map(x => x.value || '').join('')};
+    }
+  }
+  return null; }"""
+
+
+def type_split(p, tg, value, split, args):
+    chars = re.sub(r'\s|-', '', value)
+    if len(chars) != split['n']:
+        raise RuntimeError('this code is split into %d boxes; give all %d characters in one --value (got %d)' % (split['n'], split['n'], len(chars)))
+    for k, ch in enumerate(chars):
+        r = tg.el.evaluate(SPLIT_JS, k)
+        if r['focused'] != k:
+            print('note: box %d did not keep focus (the page moved it to box %d); typing there' % (k + 1, r['focused'] + 1))
+        p.keyboard.type(ch, delay=40)
+    time.sleep(0.5)
+    got = tg.el.evaluate(SPLIT_JS, None)
+    ok = bool(got) and got['joined'] == chars
+    metrics.log('type', ok, how='split_code', boxes=split['n'])
+    print('code in %d boxes: typed %d characters; the boxes %s' % (split['n'], len(chars), 'now hold them all' if ok else
+          'hold %d characters, not the code typed: take a screenshot' % len((got or {}).get('joined', ''))))
+    print(browser.state_line(p))
+    if not ok:
+        sys.exit(1)
+
+
 def iso_date(value):
     """'2028-05-01', '05/01/2028' or '20280501' as YYYY-MM-DD (for <input type=date>), else None."""
     v = value.strip()
@@ -357,6 +394,10 @@ def cmd_type(sess, args):
     if args.clear:
         tg.el.evaluate("e => { if (e.select) e.select(); else document.execCommand('selectAll'); }")
         p.keyboard.press('Delete')
+    split = tg.el.evaluate(SPLIT_JS, None) if value else None
+    if split:
+        type_split(p, tg, value, split, args)
+        return
     date = tg.el.evaluate(DATE_JS) if value else None
     if date:
         type_date(p, tg, value, date, args)
@@ -569,7 +610,7 @@ def cmd_upload(sess, args):
     print(browser.state_line(p))
 
 
-OPTIONS_JS = """([alts, skip]) => {
+OPTIONS_JS = """([alts, skip, inList]) => {
   const norm = s => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
   let roots = [document];
   (function add(r) { for (const e of r.querySelectorAll('*')) if (e.shadowRoot) { roots.push(e.shadowRoot); add(e.shadowRoot); } })(document);
@@ -578,6 +619,11 @@ OPTIONS_JS = """([alts, skip]) => {
   const ids = trig && trig.isConnected ? ((trig.getAttribute('aria-controls') || '') + ' ' + (trig.getAttribute('aria-owns') || '')).split(/\\s+/).filter(Boolean) : [];
   const owned = ids.map(i => trig.getRootNode().getElementById ? trig.getRootNode().getElementById(i) : document.getElementById(i)).filter(x => x && x.getBoundingClientRect().height > 0);
   if (owned.length) roots = owned;
+  if (inList) {  // only the list the last option was clicked in (a category's sub-list replaces its items in place)
+    const L = window.__cdpList;
+    if (!L || !L.isConnected || L.getBoundingClientRect().height <= 0) return {n: 0, texts: [], text: null, el: null};
+    roots = [L];
+  }
   const SEL = '[role=option],[role=menuitem],[role=treeitem],[data-automation-id=promptOption],[data-automation-id=menuItem],[role=listbox] li,[role=menu] li,ul[class*=listbox] li,ul[class*=dropdown] li,ul[class*=select] li,li[class*=option],div[class*=option]';
   const seen = new Set(), opts = [];
   for (const r of roots) for (const e of r.querySelectorAll(SEL)) {
@@ -641,12 +687,12 @@ def shown(tg, page, args):
         return resolve(page, args).el.evaluate(SHOWN_JS)
 
 
-def find_option(page, alts, skip=None):
+def find_option(page, alts, skip=None, in_list=False):
     """Look for a visible option matching alts in every frame. Returns (handle or None, text, n, texts)."""
     n, texts = 0, []
     for fr in page.frames:
         try:
-            h = track(fr.evaluate_handle(OPTIONS_JS, [alts, skip]))
+            h = track(fr.evaluate_handle(OPTIONS_JS, [alts, skip, in_list]))
             meta = h.evaluate('r => ({n: r.n, texts: r.texts, text: r.text})')
         except PWError:
             continue
@@ -734,6 +780,10 @@ def cmd_dropdown(sess, args):
         opt, text, n, texts2 = poll(4)
         texts = texts2 or texts
     if opt:
+        try:  # remember the list this option sits in, to tell a category (the list stays open with new items) from a pick
+            opt.evaluate("o => { window.__cdpList = o.closest('[role=listbox],[role=menu],[role=tree],[data-automation-id=activeListContainer],ul') || o.parentElement; }")
+        except PWError:
+            pass
         try:
             opt.click(timeout=CLICK_MS)
         except PWError:
@@ -741,10 +791,13 @@ def cmd_dropdown(sess, args):
         time.sleep(0.6)
         print('clicked option %r' % text)
         mid = shown(tg, p, args)
-        if mid == before or norm(mid) in BLANK:  # nothing chosen yet: the option may be a category that opened a sub-list
-            sub, stext, _, stexts = find_option(p, alts, skip=norm(text))
+        if mid == before or norm(mid) in BLANK:
+            time.sleep(0.8)  # some widgets show the pick a moment later
+            mid = shown(tg, p, args)
+        if mid == before or norm(mid) in BLANK:  # still nothing chosen: a category opens its sub-list in the same, still open list
+            sub, stext, _, stexts = find_option(p, alts, skip=norm(text), in_list=True)
             if not sub:
-                _, _, _, stexts = find_option(p, ['\x00'], skip=norm(text))
+                _, _, _, stexts = find_option(p, ['\x00'], skip=norm(text), in_list=True)
             if stexts and set(stexts) != set(texts):
                 print('that option opened a sub-list: %s' % stexts)
                 if sub:
@@ -782,6 +835,20 @@ def cmd_dropdown(sess, args):
     metrics.log('dropdown', True, how='clicked' if opt else 'enter', label=args.label or '', host=tg.host())
     record('dropdown', tg, args, args.value, after)
     print(browser.state_line(p))
+
+
+def cmd_cookies(sess, args):
+    """Delete one site's cookies (its domain and subdomains). Ends that site's sign-in; other sites are untouched."""
+    t, p = page_of(sess, args)
+    site = args.site.strip().lower().lstrip('.')
+    if '.' not in site or '/' in site:
+        raise RuntimeError('give a site domain such as teradata.com (no scheme or path)')
+    ctx = p.context
+    hit = [c for c in ctx.cookies() if c['domain'].lstrip('.') == site or c['domain'].lstrip('.').endswith('.' + site)]
+    for dom in sorted({c['domain'] for c in hit}):
+        ctx.clear_cookies(domain=dom)
+    print('deleted %d cookie(s) for %s (%s); sign in again if the site asks' % (len(hit), site, ', '.join(sorted({c['domain'] for c in hit})) or 'none were set'))
+    metrics.log('cookies_clear', True, host=site, n=len(hit))
 
 
 def cmd_shot(sess, args):
@@ -858,6 +925,7 @@ def parser():
     p = sub.add_parser('upload', parents=[common]); p.add_argument('--sel', required=True); p.add_argument('--file', required=True)
     p.add_argument('--nth', type=int, default=0); p.set_defaults(fn=cmd_upload)
     p = sub.add_parser('dropdown', parents=[target]); p.add_argument('--value'); p.add_argument('--list', action='store_true', help='only open the list and print its options'); p.set_defaults(fn=cmd_dropdown)
+    p = sub.add_parser('cookies', parents=[common]); p.add_argument('--clear', dest='site', required=True, metavar='DOMAIN'); p.set_defaults(fn=cmd_cookies)
     p = sub.add_parser('shot', parents=[common]); p.add_argument('path', nargs='?'); p.add_argument('--full', action='store_true'); p.set_defaults(fn=cmd_shot)
     p = sub.add_parser('wait', parents=[common]); p.add_argument('--text'); p.add_argument('--sel')
     p.add_argument('--seconds', type=float); p.add_argument('--timeout', type=float, default=15); p.set_defaults(fn=cmd_wait)

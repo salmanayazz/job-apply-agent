@@ -20,7 +20,7 @@ Skip rules (only things the parent or subagent would block anyway):
   GRAD_ONLY    Title says MS/Masters/PhD, or the education requirement names only Master's/PhD students.
   LINKEDIN     Jobright's only apply route is LinkedIn (isCompanySiteLink false, source 1): a sign-up wall, no employer form.
   US_SCHOOL    US listing requires enrollment at a school located in the United States (applicant attends SFU, Canada).
-  GRAD_DATE    Jobright's 'Graduate by <term> <year>' is before the resume's expected graduation.
+  GRAD_DATE    Jobright's 'Graduate by <term> <year>' is before the earliest graduation in the profile's range.
 Rows from other sources (Simplify, direct ATS links) are passed through as UNSCREENED.
 Queue format (tab separated): idx country company title location url posted source url_key role_key
 """
@@ -36,7 +36,8 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.environ.get('JOB_APPS_DATA_DIR') or os.path.join(HERE, 'data')
 QUEUE = '/home/hermes/scratch/queue.tsv'
-RESUME = os.path.join(DATA, 'resume_facts.txt')
+import portfolio  # noqa: E402
+RESUME = portfolio.RESUME_TEX
 MONTHS = {m: i for i, m in enumerate(['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'], 1)}
 # Last month of each term, used for 'Graduate by <term> <year>'.
 TERM_END = {'winter': 4, 'spring': 6, 'summer': 8, 'fall': 12, 'autumn': 12}
@@ -81,14 +82,10 @@ def url_key(u):
 
 
 def resume_grad():
-    try:
-        txt = open(RESUME, encoding='utf-8', errors='ignore').read()
-    except FileNotFoundError:
-        return None
-    m = re.search(r'graduation[^A-Za-z0-9]{0,5}([A-Za-z]{3})[a-z]*\.?\s+(\d{4})', txt, re.I)
-    if not m or m.group(1).lower() not in MONTHS:
-        return None
-    return int(m.group(2)), MONTHS[m.group(1).lower()]
+    """The EARLIEST graduation the applicant can state (applicant_profile.txt 'Graduation range'), as (year, month).
+    A posting is too late for the applicant only if even that date is after its deadline."""
+    g = portfolio.graduation()
+    return g[1] if g else None
 
 
 def records():
@@ -185,14 +182,14 @@ def decide(row, jr, html, grad):
     if m and grad:
         by = (int(m.group(2)), TERM_END[m.group(1).lower()])
         if grad > by:
-            return 'SKIP', 'GRAD_DATE: graduation date too late (posting: %s; resume: %d-%02d)' % (gd, grad[0], grad[1])
+            return 'SKIP', 'GRAD_DATE: graduation date too late (posting: %s; earliest possible: %d-%02d)' % (gd, grad[0], grad[1])
     return 'OK', gd or ''
 
 
 def cmd_screen(a):
     grad = resume_grad()
     if not grad:
-        print('WARNING: no graduation date found in %s; GRAD_DATE check is off' % RESUME)
+        print('WARNING: no "Expected graduation (default)" line in %s; GRAD_DATE check is off' % portfolio.PROFILE)
     by_url, _ = records()
     skipped = []
     for row in read_queue(a.queue):

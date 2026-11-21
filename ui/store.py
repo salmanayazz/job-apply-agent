@@ -20,8 +20,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.join(os.path.dirname(HERE), 'scripts')
 SRC_DIR = os.environ.get('JOB_APPS_DATA_DIR') or os.path.join(SCRIPTS, 'data')
 APPLIED = os.path.join(SRC_DIR, 'applied_jobs.txt')
-RESUME_TXT = os.path.join(SRC_DIR, 'resume_facts.txt')
-DEFAULT_RESUME = os.path.expanduser('~/Documents/resume.pdf')
+sys.path.insert(0, SCRIPTS)
+import portfolio  # noqa: E402  resume.tex in professional-portfolio is the resume source
+DEFAULT_RESUME = portfolio.RESUME_PDF
 UI_DATA = os.environ.get('JOB_APPS_UI_DATA') or os.path.join(HERE, 'data')
 APPS = os.path.join(UI_DATA, 'apps')
 VERDICTS = ('unreviewed', 'success', 'failure')
@@ -116,10 +117,7 @@ def get(aid, text=True):
                 m['page_text'] = html_to_text(f.read())
         else:
             m['page_text'] = None
-        m['resume_text'] = None
-        if os.path.exists(RESUME_TXT):
-            with open(RESUME_TXT, encoding='utf-8', errors='replace') as f:
-                m['resume_text'] = f.read()
+        m['resume_text'] = portfolio.resume_text()
     return m
 
 

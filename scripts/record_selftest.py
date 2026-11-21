@@ -55,10 +55,13 @@ rc, out = run('write', 'FAILED', '--url-key', 'https://example.com/jobs/1', '--r
 last = lines('attempted_jobs.txt')[-1].split(' | ')
 check('pipes and newlines in a reason cannot break the format', len(last) == 6 and last[5] == 'line one line two', last)
 rc, out = run('write', 'FAILED', '--url-key', 'https://example.com/jobs/2', '--role-key', 'a|b|c', '--reason', 'short', '--run-log', tmp + '/run2.jsonl',
-              '--step', 'workday step 3', '--detail', 'clicked Next\nsaw error banner', '--debug-dir', '/x/y')
+              '--step', 'workday step 3', '--detail', 'clicked Next\nsaw error banner', '--debug-dir', tmp)
 import json as _j
 j = _j.loads(lines('../run2.jsonl')[0]) if lines('../run2.jsonl') else {}
-check('step, detail and debug_dir go to the run log only', j.get('step') == 'workday step 3' and 'error banner' in j.get('detail', '') and j.get('debug_dir') == '/x/y' and 'banner' not in lines('attempted_jobs.txt')[-1], j)
+check('step, detail and debug_dir go to the run log only', j.get('step') == 'workday step 3' and 'error banner' in j.get('detail', '') and j.get('debug_dir') == tmp and 'banner' not in lines('attempted_jobs.txt')[-1], j)
+n1 = len(lines('attempted_jobs.txt'))
+rc, out = run('write', 'BLOCKED', '--url-key', 'https://example.com/jobs/3', '--role-key', 'a|b|c', '--reason', 'x', '--debug-dir', 'DEBUG_DIR')
+check('a --debug-dir that is not a folder (a placeholder) is refused and nothing is written', rc != 0 and 'not a folder' in out and len(lines('attempted_jobs.txt')) == n1, out)
 rc, out = run('has', '--url-key', U)
 check('has returns the newest status', 'APPLIED' in out, out)
 rc, out = run('has', '--url-key', 'https://example.com/never')
