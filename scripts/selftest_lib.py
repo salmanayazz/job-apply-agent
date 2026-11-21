@@ -124,6 +124,9 @@ class Harness:
         self.env = dict(os.environ)
         self.env.setdefault('JOB_APPS_EVENTS', os.path.join(self.tmp, 'events.jsonl'))
         os.environ['JOB_APPS_EVENTS'] = self.env['JOB_APPS_EVENTS']
+        for k, v in (('JOB_APPS_ANSWERS', 'answers'), ('JOB_APPS_LISTING', 'current_listing.json')):  # never the real answers files
+            self.env.setdefault(k, os.path.join(self.tmp, v))
+            os.environ[k] = self.env[k]
         self.chrome = None
         if os.environ.get('SELFTEST_AGENT_CHROME') == '1':
             self.port = 9222

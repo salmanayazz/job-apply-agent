@@ -9,7 +9,7 @@ iframe documents; Playwright's own locators cannot see closed shadow roots.
 The button is scrolled into view and clicked with real mouse events at its centre (frame offsets are
 added for iframes). If the box cannot be computed, or --js-click is given, element.click() is used.
 
-Exit code 0 = a click was sent, 1 = button not found (extension missing, not signed in, panel closed,
+Exit code 0 = a click was sent (or the panel already reports "Autofill complete" on this page), 1 = button not found (extension missing, not signed in, panel closed,
 or no fillable form on the page), 2 = error, 3 = clicked but Simplify did not report "Autofill complete"
 within --done-timeout. After the click the script waits until the panel says "Autofill complete" and prints
 the Required / Optional counts it shows (use --no-wait-done to return right after the click).
@@ -119,13 +119,19 @@ def wait_done(ws, timeout):
     """Poll the Simplify panel until it reports completion. Returns the summary string or None."""
     time.sleep(1.5)  # let a stale result from an earlier run clear
     deadline = time.time() + timeout
-    while time.time() < deadline:
-        txt = panel_text(ws)
-        if re.search(r'autofill complete', txt, re.I):
-            out = ['%s %s/%s' % (x.group(1), x.group(2), x.group(3)) for x in re.finditer(r'(Required|Optional)\s*\(\s*(\d+) of (\d+) filled\)', txt, re.I)]
-            return 'Autofill complete. ' + ' '.join(out)
+    while True:
+        res = summary(panel_text(ws))
+        if res or time.time() >= deadline:
+            return res  # the last read happens at or after the deadline, so a late finish still counts
         time.sleep(1)
-    return None
+
+
+def summary(txt):
+    """'Autofill complete. Required 11/14 ...' if the panel text reports completion, else None."""
+    if not re.search(r'autofill complete', txt, re.I):
+        return None
+    out = ['%s %s/%s' % (x.group(1), x.group(2), x.group(3)) for x in re.finditer(r'(Required|Optional)\s*\(\s*(\d+) of (\d+) filled\)', txt, re.I)]
+    return 'Autofill complete. ' + ' '.join(out)
 
 
 def run(sess, argv):
@@ -154,6 +160,11 @@ def run(sess, argv):
                 break
             time.sleep(1)
         if not found:
+            done = summary(panel_text(ws))
+            if done:  # autofill already ran on this page: the panel swaps its button for the result
+                print('already autofilled: the Simplify panel shows "%s". Do not run it again on this page; audit the fields' % done)
+                metrics.log('simplify', True, how='already_done', host=host, summary=done[:100])
+                return
             print('NOT FOUND: no "Autofill" button in the page, its shadow roots or iframes after %gs. '
                   'Is Simplify installed, signed in, and its panel open on a page with a form?' % args.wait)
             metrics.log('simplify', False, why='button not found', host=host)
@@ -167,9 +178,18 @@ def run(sess, argv):
         if args.no_wait_done:
             return
         print('waiting for Simplify to finish...')
-        res = wait_done(ws, args.done_timeout)
+        # A click Simplify did not register leaves its button in place: after a while, if the button is still there and
+        # nothing reports completion, click it once more (Meta and STERIS finished only after a second click).
+        res = wait_done(ws, min(20, args.done_timeout))
+        if not res and args.done_timeout > 20:
+            again = candidates(ws.send('DOM.getDocument', {'depth': -1, 'pierce': True})['root'])
+            if again:
+                _, _, el2, frames2, _ = again[0]
+                print('the Autofill button is still there after 20 s; clicked again via ' + click_node(page, ws, el2, frames2, args.js_click))
+            res = wait_done(ws, args.done_timeout - 20)
         if not res:
-            print('TIMEOUT: no "Autofill complete" after %gs; check the page' % args.done_timeout)
+            print('TIMEOUT: no "Autofill complete" after %gs; Simplify may still be filling, so wait 15 s and run cdp_dom.py before '
+                  'filling anything yourself (never run this script again on the page)' % args.done_timeout)
             metrics.log('simplify', False, why='no Autofill complete before timeout', host=host)
             sys.exit(3)
         print(res)

@@ -34,10 +34,57 @@ XFORM = """<!doctype html><title>EMBED</title><body>
 <button id=xdd aria-haspopup=listbox aria-label="Pronouns" onclick="if(!document.getElementById('xl')){const u=document.createElement('ul');u.id='xl';u.setAttribute('role','listbox');
  for(const t of ['He/him','She/her','Decline']){const li=document.createElement('li');li.setAttribute('role','option');li.textContent=t;li.onclick=()=>{document.getElementById('xdd').innerText=t;u.remove();};u.appendChild(li);} document.body.appendChild(u);}">Select One</button>
 <input type=file id=xf>
+<div class="field-error" role=alert>Resume is required</div>
 <button id=xs onclick="document.getElementById('xo').innerText='EMBED-SUBMITTED'">Submit application</button><div id=xo>-</div>
 </body>"""
 
+# Cases from the 2026-11-20 run: a dropzone that clears its input, a dropdown that ignores the click,
+# Workday-style Month/Year boxes, a covered duplicate Email field, and Yes/No answered by plain buttons.
+RUN2 = """<!doctype html><title>RUN2</title><body>
+<div class=slot><div>Resume/CV</div><input type=file id=dz onchange="const n=this.files[0].name; setTimeout(()=>{this.value=''; document.getElementById('dzs').innerHTML=n+' <button type=button>Remove file</button>';},300)"><div id=dzs></div></div>
+<div class=slot><div>Cover letter</div><input type=file id=dead onchange="this.value=''"></div>
+<button id=stuck aria-haspopup=listbox aria-label="Legally entitled to work" onclick="if(!document.getElementById('sl')){const u=document.createElement('ul');u.id='sl';u.setAttribute('role','listbox');
+ for(const t of ['Yes','No']){const li=document.createElement('li');li.setAttribute('role','option');li.textContent=t;li.onclick=()=>u.remove();u.appendChild(li);} document.body.appendChild(u);}">No</button>
+<div data-automation-id=dateInputWrapper><input id=mm aria-label=Month size=2><input id=yy aria-label=Year size=4></div>
+<div style="position:relative;height:34px"><input id=em1 aria-label=Email style="position:absolute;top:0;left:0"><input id=code aria-label="Verification code" style="position:absolute;top:0;left:0;width:300px;height:30px;z-index:2"></div>
+<input id=em2 aria-label=Email>
+<input type=date id=nd aria-label="Available start date">
+<input id=prev aria-label="Previous email" value="Jane Doe">
+<div><p>Do you require visa sponsorship now or in the future?</p><div><button class="_option_q _x" onclick="pick(this)">Yes</button><button class="_option_q" onclick="pick(this)">No</button></div></div>
+<div><p>Are you legally authorized to work in Canada?</p><div><button class="_option_q" onclick="pick(this)">Yes</button><button class="_option_q" onclick="pick(this)">No</button></div></div>
+<script>
+function pick(b){ for (const x of b.parentElement.children) x.classList.remove('_active_q1'); b.classList.add('_active_q1'); }
+const mm=document.getElementById('mm'), yy=document.getElementById('yy');
+mm.addEventListener('input', ()=>{ if (mm.value.length >= 2) yy.focus(); });
+yy.addEventListener('focus', ()=>{ if (!mm.value) mm.focus(); });
+</script></body>"""
+
+# Workday questionnaire dropdowns whose question is plain text (aria-label holds only the current answer), a native
+# select sent to `dropdown`, and a "How did you hear" multiselect whose category opens a sub-list.
+WDQ = """<!doctype html><title>WDQ</title><body>
+<script>function lst(b, opts){ if (document.getElementById('L')) return; const u=document.createElement('ul'); u.id='L'; u.setAttribute('role','listbox');
+  for (const t of opts){ const li=document.createElement('li'); li.setAttribute('role','option'); li.setAttribute('data-automation-id','promptOption'); li.textContent=t;
+    li.onclick=()=>{ b.innerText=t; b.setAttribute('aria-label', t+' Required'); u.remove(); }; u.appendChild(li); } document.body.appendChild(u); }</script>
+<div data-automation-id=formField-q1><div><div>Will you now or in the future require sponsorship for employment visa status?</div></div>
+ <div><div><button id=q1 aria-haspopup=listbox aria-label="No Required" onclick="lst(this,['Yes','No'])">No</button>
+ <input type=text style="position:absolute;width:1px;height:1px;opacity:0"></div></div></div>
+<div data-automation-id=formField-q2><div><div>Are you willing to travel up to 25% of the time?</div></div>
+ <div><div><button id=q2 aria-haspopup=listbox aria-label="Select One Required" onclick="lst(this,['Yes','No'])">Select One</button>
+ <input type=text style="position:absolute;width:1px;height:1px;opacity:0"></div></div></div>
+<label for=pw>Password</label><input type=password id=pw>
+<label for=ns>Highest degree</label><select id=ns><option>Select...</option><option>High school</option><option>Bachelor's degree</option></select>
+<div><div>How Did You Hear About Us?</div><div data-automation-id=multiSelectContainer><ul data-automation-id=selectedItemList id=chips></ul>
+ <input id=hh aria-label="How Did You Hear About Us?" onclick="cats()"></div></div>
+<script>function cats(){ if (document.getElementById('L2')) return; const u=document.createElement('ul'); u.id='L2'; u.setAttribute('role','listbox');
+  const fill=(opts, leaf)=>{ u.innerHTML=''; for (const t of opts){ const li=document.createElement('li'); li.setAttribute('data-automation-id','promptOption'); li.textContent=t;
+    li.onclick=(ev)=>{ ev.stopPropagation(); if (!leaf) { fill(['LinkedIn','Indeed'], true); return; }
+      const c=document.createElement('li'); c.setAttribute('data-automation-id','selectedItem'); c.textContent=t; document.getElementById('chips').appendChild(c); u.remove(); }; u.appendChild(li); } };
+  fill(['Job Board','Social Media'], false); document.body.appendChild(u); }</script>
+</body>"""
+
 T = Harness()
+import answers as A  # noqa: E402  (after Harness: it points the answers files at the test folder)
+A.set_current('https://jobright.ai/jobs/info/' + 'a' * 24, 'Test Co - Widget Intern')
 srv = Server({'/form': XFORM})
 srv.add('/outer', '<!doctype html><title>CAREERS</title><h1>Careers page</h1>'
                   '<iframe id=gh src="%s" style="width:700px;height:400px"></iframe>' % srv.url('/form', host='localhost'))
@@ -78,6 +125,77 @@ try:
     m = re.search(r'\n  Degree \|[^\n]*', dom)
     T.check('inspector reports the react-select Degree as filled', m and m.group(0).strip().endswith('True'), m.group(0) if m else dom[-300:])
 
+    r2 = T.open(RUN2)
+    rc, o = r2.act('upload', '--sel', '#dz', '--file', up)
+    T.check('upload: a dropzone that clears its input but shows the file name counts as attached', rc == 0 and 'shows the file name' in o, o)
+    rc, o = r2.act('upload', '--sel', '#dead', '--file', up)
+    T.check('upload: no sign the page took the file is a failure (exit 1)', rc == 1 and 'no sign' in o, o)
+    rc, o = r2.act('dropdown', '--label', 'Legally entitled to work', '--value', 'Yes')
+    T.check('dropdown: option clicked but the field still shows the old answer fails (exit 1)', rc == 1 and 'still shows' in o, o)
+    rc, o = r2.act('dropdown', '--label', 'Legally entitled to work', '--value', 'None of the above')
+    T.check('dropdown: "No" is not taken as "None of the above" already set', 'already set' not in o, o)
+    rc, o = r2.act('dropdown', '--label', 'Legally entitled to work', '--value', 'No')
+    T.check('dropdown: the wanted answer already shown is left alone', rc == 0 and 'already set' in o, o)
+    rc, o = r2.act('type', '--label', 'Year', '--value', '2028')
+    T.check('date boxes: typing Year while the widget forces Month is refused with the whole-date hint', rc == 1 and 'would not let Year take focus' in o and r2.js("document.getElementById('yy').value") == '', o)
+    rc, o = r2.act('type', '--label', 'Month', '--value', '05/2028')
+    T.check('date boxes: the whole date typed into Month fills Month and Year', rc == 0 and r2.js("document.getElementById('mm').value + '|' + document.getElementById('yy').value") == '05|2028', o)
+    rc, o = r2.act('type', '--label', 'Month', '--value', '092024')
+    T.check('date boxes: typing another whole date replaces both boxes (no appended digits)', rc == 0 and r2.js("document.getElementById('mm').value + '|' + document.getElementById('yy').value") == '09|2024', o)
+    rc, o = r2.act('type', '--label', 'Year', '--value', '2030')
+    T.check('date boxes: one box can be retyped once the widget lets it take focus', rc == 0 and r2.js("document.getElementById('yy').value") == '2030', o)
+    rc, o = r2.act('type', '--label', 'Available start date', '--value', '05/01/2028')
+    T.check('native date input is set to the ISO date and read back', rc == 0 and r2.js("document.getElementById('nd').value") == '2028-05-01', o)
+    rc, o = r2.act('type', '--label', 'Previous email', '--clear', '--value', '')
+    T.check('type --clear --value "" empties a field and says so', rc == 0 and 'cleared: field now holds 0 chars' in o and r2.js("document.getElementById('prev').value") == '', o)
+    rc, o = r2.act('type', '--label', 'Email', '--nth', '5', '--value', 'x')
+    T.check('--nth past the last match is an error, not a silent fallback to the first', rc == 1 and 'out of range' in o and r2.js("document.getElementById('em1').value + document.getElementById('em2').value") == '', o)
+    rc, o = r2.act('type', '--label', 'Email', '--value', 'jane.doe@example.com')
+    T.check('two Email fields: the one not covered by another element is used', rc == 0 and r2.js("document.getElementById('em2').value") == 'jane.doe@example.com' and r2.js("document.getElementById('em1').value") == '' and '2 elements match' in o, o)
+    rc, o = r2.act('check', '--label', 'Yes', '--near', 'visa sponsorship')
+    T.check('Yes/No plain buttons: check clicks and verifies the selected class', rc == 0 and 'now checked' in o and r2.js("document.querySelectorAll('._active_q1').length") == 1, o)
+    rc, o = r2.act('check', '--label', 'Yes', '--near', 'visa sponsorship')
+    T.check('Yes/No plain buttons: an already selected answer is reported', rc == 0 and 'already checked' in o, o)
+    rc, o = r2.act('check', '--near', 'authorized to work in Canada', '--nth', '1')
+    T.check('--near alone finds the controls of that question', rc == 0 and r2.js("[...document.querySelectorAll('._active_q1')].map(b => b.innerText).join(',')") == 'Yes,No', o)
+    rc, o = r2.act('check', '--label', 'No', '--near', 'question that is not on the page')
+    T.check('--near text that is not on the page matches nothing (no guess)', rc == 1 and 'no visible element' in o, o)
+    dom = r2.dom()
+    T.check('inspector lists Yes/No button rows with question and selected answer',
+            'Do you require visa sponsorship now or in the future? | Yes [SELECTED] / No' in dom and 'legally authorized to work in Canada? | Yes / No [SELECTED]' in dom, dom[-900:])
+
+    w = T.open(WDQ)
+    rc, o = w.act('dropdown', '--label', 'require sponsorship', '--value', 'Yes')
+    T.check('Workday question dropdown found by its plain-text question (hidden validation input beside it)', rc == 0 and w.js("document.getElementById('q1').innerText") == 'Yes', o)
+    rc, o = w.act('dropdown', '--label', 'Select One', '--value', 'No')
+    T.check('dropdown --label "Select One" (the placeholder) is refused with a hint', rc == 1 and 'placeholder' in o and w.js("document.getElementById('q2').innerText") == 'Select One', o)
+    rc, o = w.act('dropdown', '--near', 'willing to travel', '--value', 'No')
+    T.check('dropdown --near the question picks that question, not another one', rc == 0 and w.js("document.getElementById('q2').innerText") == 'No' and w.js("document.getElementById('q1').innerText") == 'Yes', o)
+    rc, o = w.act('dropdown', '--label', 'Highest degree', '--value', "Bachelor's degree")
+    T.check('dropdown on a native select chooses the option directly', rc == 0 and w.js("document.getElementById('ns').selectedOptions[0].text") == "Bachelor's degree", o)
+    rc, o = w.act('dropdown', '--label', 'How Did You Hear About Us', '--value', 'Job Board')
+    T.check('multiselect: a category that only opens a sub-list is not reported as chosen', rc == 1 and 'category' in o and w.js("document.getElementById('chips').children.length") == 0, o)
+    w.js("document.getElementById('L2') && document.getElementById('L2').remove()")
+    rc, o = w.act('dropdown', '--label', 'How Did You Hear About Us', '--value', 'Job Board|LinkedIn')
+    T.check('multiselect: category then option adds the chip and verifies it', rc == 0 and w.js("document.getElementById('chips').innerText") == 'LinkedIn', o)
+    w.js("document.getElementById('hh').value = 'linked'")
+    rc, o = w.act('dropdown', '--label', 'How Did You Hear About Us', '--value', 'Job Board|Indeed')
+    T.check('multiselect: search text in the box is not mistaken for the chosen answer', 'already set' not in o, o)
+    rc, o = w.act('type', '--label', 'Password', '--value', 'Secret-Pass-123')
+    dom = w.dom('--answers')
+    T.check('cdp_dom --answers prints each question with the value it shows (Workday question text, native select, chips)',
+            "Will you now or in the future require sponsorship for employment visa status? = 'Yes'" in dom
+            and "Highest degree = \"Bachelor's degree\"" in dom and "How Did You Hear About Us? = 'LinkedIn" in dom, dom[dom.find('ANSWERS'):][:900])
+    raw = open(A.files()[0]).read() if A.files() else ''
+    rows = [__import__('json').loads(l) for l in raw.splitlines()]
+    T.check('answers file holds the values set with dropdown (label, wanted, shown)',
+            any(r['kind'] == 'set' and r.get('cmd') == 'dropdown' and 'require sponsorship' in r.get('label', '') and r.get('shown') == 'Yes' for r in rows), raw[:600])
+    T.check('answers file holds a snapshot of the page', any(r['kind'] == 'snapshot' and len(r.get('fields', [])) >= 4 for r in rows), raw[-600:])
+    T.check('a typed password is never written to the answers file or printed', 'Secret-Pass-123' not in raw and 'Secret-Pass-123' not in dom)
+    sh = __import__('subprocess').run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'answers.py'), 'show', 'Test Co'],
+                                      capture_output=True, text=True, env=T.env).stdout
+    T.check('answers.py show prints the listing with its answers', 'Test Co - Widget Intern' in sh and 'SET' in sh and 'PAGE' in sh, sh[:600])
+
     x = T.open(url=srv.url('/outer'), wait=2.5)
     T.check('test setup: the embed iframe really is cross-origin', x.js("document.getElementById('gh').contentDocument === null") is True)
     dom = x.dom()
@@ -94,7 +212,10 @@ try:
     T.check('click a button in a cross-origin iframe', rc == 0 and x.js("document.getElementById('xo').innerText", 'localhost') == 'EMBED-SUBMITTED', o)
     rc, o = x.act('wait', '--text', 'EMBED-SUBMITTED', '--timeout', '3')
     T.check('wait sees text inside a cross-origin iframe', rc == 0, o)
-    T.check('Chrome still up and no tab closed by the tools', T.page_count() == T.before + 2)
+    dom = x.dom('--text')
+    T.check('inspector prints validation messages and the text of a cross-origin iframe',
+            'ERROR / VALIDATION MESSAGES SHOWN:\n  Resume is required [in iframe localhost]' in dom and 'PAGE TEXT [in iframe localhost]' in dom, dom[-900:])
+    T.check('Chrome still up and no tab closed by the tools', T.page_count() == T.before + 4)
 finally:
     srv.stop()
     T.finish()

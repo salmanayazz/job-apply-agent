@@ -55,7 +55,7 @@ except ImportError:
 PORT = int(os.environ.get('CDP_PORT', '9222'))
 RUN_DIR = os.path.expanduser('~/.cache/job-apps')
 IDLE_S = 3 * 3600
-SOURCES = ('browser.py', 'cdp_act.py', 'cdp_dom.py', 'simplify_autofill.py', 'find.js', 'dom.js', 'creds.py', 'metrics.py')
+SOURCES = ('browser.py', 'cdp_act.py', 'cdp_dom.py', 'simplify_autofill.py', 'find.js', 'dom.js', 'creds.py', 'metrics.py', 'answers.py')
 
 
 def http(path, method='GET'):

@@ -4,3 +4,4 @@ __pycache__/
 *.pyc
 professional-portfolio/
 .venv/
+debug_images/

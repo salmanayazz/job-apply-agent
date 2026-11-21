@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Wall clock for the 10 minute per-listing budget. Subagents cannot feel time passing (one reported 68 minutes
+"""Wall clock for the 15 minute per-listing budget. Subagents cannot feel time passing (one reported 68 minutes
 for a listing that ran 10), so they read it here.
 
-  budget.py start            start the clock for this listing (run it first, right after reading the rules)
-  budget.py check [--limit 10]   print elapsed minutes and OK, WARN (80% used) or OVER; exit 0 OK/WARN, 4 OVER
+  budget.py start --listing URL --name "Company - role"
+                             start the clock for this listing (run it first, right after reading the rules); --listing and
+                             --name also start the listing's answers file (answers.py), where every answer is kept for review
+  budget.py check [--limit 15]   print elapsed minutes and OK, WARN (80% used) or OVER; exit 0 OK/WARN, 4 OVER
 Run `check` after every page and before every retry. On OVER stop and record FAILED (budget) with diagnose.py.
 """
 import os
@@ -18,9 +20,16 @@ def main():
     if cmd == 'start':
         os.makedirs(os.path.dirname(F), exist_ok=True)
         open(F, 'w').write(str(time.time()))
-        print('clock started')
+        if '--listing' in sys.argv:
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            import answers
+            name = sys.argv[sys.argv.index('--name') + 1] if '--name' in sys.argv else ''
+            answers.set_current(sys.argv[sys.argv.index('--listing') + 1], name)
+            print('clock started; answers for this listing are kept in %s' % answers.DIR)
+            return
+        print('clock started (give --listing URL --name "Company - role" so the answers are kept for review)')
         return
-    limit = 10.0
+    limit = 15.0
     if '--limit' in sys.argv:
         limit = float(sys.argv[sys.argv.index('--limit') + 1])
     try:

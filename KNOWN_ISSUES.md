@@ -31,6 +31,28 @@ Only one application has gone through so far: Rivian/VW, Summer 2027 (2026-11-13
 - `discord_parse.py --browser` and `ui/store.py` still connect per call, so a tab stuck loading at that moment can stall them for up to 15 s.
 - Owner decision: browser dialogs are now accepted automatically (before, the tools hung until VNC was used).
 
+## A5. From the 2026-11-20 07:33Z run (first live run on Playwright; fixes mock-tested only)
+
+Result: 1 APPLIED (Ralliant, Oracle), 2 UNCONFIRMED, 7 FAILED, 16 BLOCKED (10 by prescreen). Tool fixes are listed in UI_EDGE_CASES.md (upload, dropdown, Workday date boxes, Yes/No buttons, duplicate labels, `--near`, frame text and errors, Simplify). Still open:
+- **Check by hand:** Lucid Motors (Embedded Software BSP) was probably NOT sent: the resume upload failed and errors inside the Greenhouse frame were never read. Netflix (Software Engineer Intern): the resume was attached, outcome unknown. Look for confirmation emails. Both are UNCONFIRMED, so they are not retried.
+- **Snowflake (Ashby) page held wrong answers** when it stopped: an export-control line ("citizen of Cuba, Iran, North Korea, or Syria ... NOT a U.S. person") and "Yes, previously worked at PwC" showed as chosen, probably by Simplify. Nothing was submitted. Review these answers on any retry.
+- **Re-queued 2026-11-20** (backups `attempted_jobs.txt.bak-20261120T193831Z`, `-193916Z`): BDO Canada and Vermeer by `clear_preventable.py --apply`; Snowflake and ByteDance (create-account Email) removed by hand at the owner's request, because the script skips sponsorship wording and all ByteDance listings.
+- **Bombardier:** Apply now redirects to the careers homepage; an earlier run reached the form and stopped at a signature attestation. The listing is now FAILED, so `clear_preventable.py` may queue it again.
+- **Heartflow was tried 4 times** (FDA question, dropdowns, then closed). `clear_preventable.py` re-queued it each time; the last record (closed) stops that.
+- **Vermeer (Workday)** stopped at 6 of 10 minutes because `budget.py` defaulted to 10 while the rules say 15. The default is now 15.
+- **Record keys:** three listings were recorded under a Jobright id cut short (Serval, apexanalytix, Shield). `record.py` now refuses ids that are not 24 hex characters. The old Serval and apexanalytix lines are still in `attempted_jobs.txt` under the wrong key, so those listings will be queued again.
+- **Prescreen:** T-Mobile's "authorized to work in the U.S. now and in the future" wording was not caught; the pattern now covers it.
+- **Owner decisions (2026-11-20):** accept arbitration agreements required to apply (Tesla); no objection to supporting U.S./allied defense work (Shield); valid driver's licence Yes (Neogen). Added to `applicant_profile.txt` and child_rules.md. The Tesla, Shield (both keys) and Neogen records were removed so they are retried (backup `attempted_jobs.txt.bak-20261120T192423Z`).
+
+## A6. From the 2026-11-20 19:47Z run (fixes mock-tested only)
+
+Result: 3 APPLIED (Gastronomous, Ralliant AI, Lucid Infotainment), 7 FAILED, 41 BLOCKED. Uploads went 13 of 13 after the A5 fix. Tool fixes (Workday question dropdowns, multiselect categories, native selects, date boxes, native date input, clearing, `--nth`, Simplify re-click, link-only email detection) are in UI_EDGE_CASES.md.
+- **Rule gaps closed** (child_rules.md, ANSWERS): U.S. immigration-status questions (OPT/CPT: KLA, Relay, Tenstorrent), residence questions (AON3D Montreal, Imagine County), past-employer-type questions (BDO public accounting firm), follow-ups after a Yes/Other (Altera referrer, Shield 'Other', Insmed relative's name), and eligibility from Jobright tags (Meta was blocked on the tag 'No H1B' alone; an earlier run passed its eligibility check).
+- **Owner facts added (2026-11-20):** notice period 2 weeks (STERIS); unofficial transcript `professional-portfolio/SFU_TSCRPT_U.pdf` for required transcript slots only (Tenstorrent, Voleon). Melaleuca stays BLOCKED (drug-test consent).
+- **Re-queued:** 18 listings from this run (all of the above except iA, Melaleuca, CAPTCHA and eligibility blocks); backup `attempted_jobs.txt.bak-20261121T034808Z`.
+- **Not fixed:** ByteDance account creation is covered by a CAPTCHA (BLOCKED, correct); iA uses ADP Workforce Now and the agent ended in the employee registration flow.
+- The Lucid Infotainment APPLIED had a Simplify 'button not found' (the panel had already run); the application itself was confirmed.
+
 ## B. Things to check by hand
 
 6. **Rivian/VW application was submitted.** Nobody reviewed the answers it gave. Check the confirmation email.

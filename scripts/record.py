@@ -40,6 +40,10 @@ def url_key(u):
     u = (u or '').strip().lower().split('#')[0].split('?')[0].rstrip('/')
     if not re.match(r'^https?://[^\s/]+', u):
         raise SystemExit('ERROR: the URL key must be a full http(s) URL, got %r. Use the listing URL you were given.' % (u[:60],))
+    m = re.match(r'^https?://(www\.)?jobright\.ai/jobs/info/([^/]*)$', u)
+    if m and not re.match(r'^[0-9a-f]{24}$', m.group(2)):
+        raise SystemExit('ERROR: Jobright listing ids are 24 hex characters; %r has %d. The URL key was cut or changed: '
+                         'copy the exact listing URL from your task context.' % (m.group(2), len(m.group(2))))
     return u
 
 
@@ -126,6 +130,15 @@ def cmd_write(a):
                 import metrics
                 metrics.log('listing', status == 'APPLIED', status=status, why=reason[:80], listing=key)
             except Exception:
+                pass
+        if status != 'PENDING':
+            try:
+                sys.path.insert(0, HERE)
+                import answers
+                c = answers.current()
+                if c and url_key(c['url']) == key:  # only into this listing's own answers file
+                    answers.log('outcome', status=status, reason=reason[:300], attempts=a.attempts)
+            except (Exception, SystemExit):
                 pass
         if status == 'APPLIED':
             have = [l for l in read_lines(os.path.join(DATA, 'applied_jobs.txt')) if len(l.split(' | ')) >= 5 and l.split(' | ')[4].strip() == key]

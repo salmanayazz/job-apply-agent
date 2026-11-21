@@ -8,7 +8,8 @@ import shutil
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 tmp = tempfile.mkdtemp(prefix='rec_test_', dir='/home/hermes/scratch')
-env = dict(os.environ, JOB_APPS_DATA_DIR=tmp + '/data', JOB_APPS_LOCK=tmp + '/lock', JOB_APPS_EVENTS=tmp + '/events.jsonl')  # never touch the real metrics log
+env = dict(os.environ, JOB_APPS_DATA_DIR=tmp + '/data', JOB_APPS_LOCK=tmp + '/lock', JOB_APPS_EVENTS=tmp + '/events.jsonl',
+           JOB_APPS_ANSWERS=tmp + '/answers', JOB_APPS_LISTING=tmp + '/current_listing.json')  # never touch the real metrics log
 res = []
 
 
@@ -29,11 +30,11 @@ def lines(name):
         return []
 
 
-U = 'https://JobRight.ai/jobs/info/6ADA8D64?utm_source=1&x=2/'
+U = 'https://JobRight.ai/jobs/info/6ADA8D64950EF68D51838B77?utm_source=1&x=2/'
 rc, out = run('write', 'pending', '--url-key', U, '--role-key', 'Rivian & VW|Software Eng. Intern|Vancouver, BC', '--reason', 'submitting')
 check('PENDING is written', rc == 0 and len(lines('attempted_jobs.txt')) == 1, out)
 a = lines('attempted_jobs.txt')[0].split(' | ')
-check('URL key is normalised (lowercase, no query, no trailing slash)', a[1] == 'https://jobright.ai/jobs/info/6ada8d64', a)
+check('URL key is normalised (lowercase, no query, no trailing slash)', a[1] == 'https://jobright.ai/jobs/info/6ada8d64950ef68d51838b77', a)
 check('role key has punctuation stripped and keeps the pipes', a[2] == 'rivian vw|software eng intern|vancouver bc', a)
 check('line has six fields', len(a) == 6, a)
 rc, out = run('write', 'PENDING', '--url-key', U, '--role-key', 'x|y|z')
@@ -42,7 +43,7 @@ rc, out = run('write', 'APPLIED', '--url-key', U, '--role-key', 'Rivian & VW|Sof
               '--listing-url', 'https://jobs.ashbyhq.com/x/abc', '--reason', 'confirmation page seen', '--run-log', tmp + '/run.jsonl', '--listing', 'Rivian - SWE Intern', '--fields-fixed', 'Location,Phone')
 check('APPLIED is written to attempted_jobs.txt', rc == 0 and len(lines('attempted_jobs.txt')) == 2, out)
 ap = lines('applied_jobs.txt')
-check('APPLIED also writes one applied_jobs.txt line with the URL key', len(ap) == 1 and ap[0].split(' | ')[4] == 'https://jobright.ai/jobs/info/6ada8d64', ap)
+check('APPLIED also writes one applied_jobs.txt line with the URL key', len(ap) == 1 and ap[0].split(' | ')[4] == 'https://jobright.ai/jobs/info/6ada8d64950ef68d51838b77', ap)
 check('run log gets one JSON line', len(lines('../run.jsonl')) == 1 and '"status": "APPLIED"' in lines('../run.jsonl')[0], lines('../run.jsonl'))
 rc, out = run('write', 'APPLIED', '--url-key', U, '--role-key', 'a|b|c')
 check('a second APPLIED is not duplicated', len(lines('applied_jobs.txt')) == 1, out)
@@ -62,6 +63,9 @@ rc, out = run('has', '--url-key', U)
 check('has returns the newest status', 'APPLIED' in out, out)
 rc, out = run('has', '--url-key', 'https://example.com/never')
 check('has returns none for an unknown key', out == 'none', out)
+n0 = len(lines('attempted_jobs.txt'))
+rc, out = run('write', 'BLOCKED', '--url-key', 'https://jobright.ai/jobs/info/6afa63e6a68705504bebbb5', '--role-key', 'a|b|c', '--reason', 'x')
+check('a cut-short Jobright listing id is refused and nothing is written', rc != 0 and '24 hex' in out and len(lines('attempted_jobs.txt')) == n0, out)
 shutil.rmtree(tmp, ignore_errors=True)
 print('\nSUMMARY: %d passed, %d failed' % (sum(res), len(res) - sum(res)))
 sys.exit(0 if all(res) else 1)

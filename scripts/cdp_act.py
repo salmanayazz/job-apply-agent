@@ -11,7 +11,9 @@ Every command acts on the visible tab unless --tab N is given (N = index from `t
   goto URL                               navigate the target tab and wait for it to load
   click  --text "Apply" | --sel CSS | --xy X Y   [--nth N] [--force]   (--force = script click, use when the tool says another element covers the target)
   href   --text "Original Job Post" | --sel CSS                  print the link destination without clicking
-  type   --label "Email" | --sel CSS   --value "text"            [--clear]
+  type   --label "Email" | --sel CSS   --value "text"            [--clear]   (--clear --value "" empties the field)
+         dates in Month/Day/Year boxes: --value with the whole date's digits (052028), filled box by box and checked;
+         a native date input takes YYYY-MM-DD
   type   --label "Password" --secret password [--site HOST] [--clear]   (password chosen per site by creds.py; never printed)
   type   --label "Email" --secret email                              (JOB_EMAIL)
   key    Enter|Tab|Escape|Backspace|Delete|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|PageDown|PageUp|Home|End|Space
@@ -30,6 +32,7 @@ Browser dialogs (alert/confirm/leave-page) are accepted and reported as a DIALOG
 """
 import argparse
 import os
+import re
 import sys
 import time
 
@@ -37,14 +40,23 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import browser  # noqa: E402  (Playwright over CDP)
 import creds  # noqa: E402  per-site passwords; see creds.py
 import metrics  # noqa: E402  success/failure event log; see metrics.py
+import answers  # noqa: E402  what was answered, for review after the fact; see answers.py
 from browser import PWError, short  # noqa: E402
 
 FIND_JS = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'find.js'), encoding='utf-8').read()
 KEYS = ['Enter', 'Tab', 'Escape', 'Backspace', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
-        'PageDown', 'PageUp', 'Home', 'End', 'Space']
+        'PageDown', 'PageUp', 'Home', 'End', 'Space'] + list('0123456789')
 CLICK_MS = 4000
 BLANK = ('select one', 'select', 'choose', '--', '')
 HANDLES = []  # JS handles made by the current command; released when it ends (the daemon lives for hours)
+
+
+def record(cmd, tg, args, value, shown=None, ok=True):
+    """Note an answer in the listing's answers file (answers.py). Values under secret-looking labels are not kept."""
+    label = (args.label or args.text or args.sel or (tg.info.get('text') if tg else '') or '')
+    answers.log('set', cmd=cmd, label=label[:120], question=(getattr(args, 'near', None) or '')[:160],
+                value=answers.masked(label, value), shown=None if shown is None else answers.masked(label, shown),
+                ok=ok, host=tg.host() if tg else '', nth=args.nth or None)
 
 
 def track(h):
@@ -76,18 +88,25 @@ def resolve(page, args):
     if any(not f[1] for f in found):
         found = [f for f in found if not f[1]]  # an open popup limits matches to the popup
     if not found:
-        raise RuntimeError('no visible element matches %r (try cdp_dom.py to list buttons and fields)' % (args.sel or args.label or args.text))
+        near = getattr(args, 'near', None)
+        raise RuntimeError('no visible element matches %r%s (try cdp_dom.py to list buttons and fields)' % (
+            args.sel or args.label or args.text or near, ' near %r' % near if near and (args.sel or args.label or args.text) else ''))
     best = min(f[0] for f in found)
     group = sorted([f for f in found if f[0] == best], key=lambda f: f[2])
     total = sum(f[5] for f in group)
     k = args.nth or 0
     if k >= total:
-        k = 0
+        raise RuntimeError('--nth %d is out of range: only %d element(s) match %r (count from 0)' % (k, total, args.sel or args.label or args.text or getattr(args, 'near', None)))
+    k0 = k
     for _, _, _, fr, h, n in group:
         if k < n:
             item = track(h.evaluate_handle('(r, k) => r.items[k]', k))
+            info = item.evaluate('i => i.info')
+            if total > 1 and args.cmd != 'click':
+                print('note: %d elements match; using #%d%s (--nth N picks another)' % (
+                    total, k0, '' if not info.get('covered') else ', which another element covers'))
             return Target(fr, track(item.get_property('el')).as_element(), track(item.get_property('geo')).as_element(),
-                          item.evaluate('i => i.info'), total)
+                          info, total)
         k -= n
 
 
@@ -208,6 +227,96 @@ FOCUS_JS = """(e) => { let a = document.activeElement; while (a && a.shadowRoot 
   return (a === e || e.contains(a) || (a && a.contains(e))) ? 'ok' : (a ? a.tagName + ' ' + (a.getAttribute('aria-label') || a.placeholder || a.name || a.className || '').toString().slice(0, 50) : 'none'); }"""
 
 
+# Segmented date inputs (separate Month / Day / Year boxes, as Workday draws them): the widget moves focus itself
+# (to the first empty box, and on to the next box once one is full), and it reacts to key presses, not inserted text.
+DATE_JS = r"""(e) => {
+  const kind = x => { if (x.getAttribute('role') === 'combobox' || x.getAttribute('aria-autocomplete') || x.getAttribute('aria-haspopup')) return null;
+    const s = [x.getAttribute('aria-label'), x.placeholder, x.getAttribute('data-automation-id'), x.id, x.name].join(' ');
+    if (/month|\bmm\b/i.test(s)) return ['Month', 2]; if (/\bday\b|\bdd\b|datesectionday/i.test(s)) return ['Day', 2];
+    if (/year|\byyyy\b/i.test(s)) return ['Year', 4]; return null; };
+  if (e.tagName !== 'INPUT' || !kind(e)) return null;
+  let g = e.parentElement;
+  for (let i = 0; i < 5 && g; i++, g = g.parentElement) {
+    const ins = [...g.querySelectorAll('input:not([type=hidden])')];
+    if (ins.length > 3) return null;
+    if (ins.length >= 2 && ins.every(kind)) {
+      let a = document.activeElement; while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+      return {segs: ins.map(x => ({name: kind(x)[0], len: kind(x)[1], value: x.value || ''})),
+              idx: ins.indexOf(e), focused: ins.indexOf(a)};
+    }
+  }
+  return null; }"""
+SEGS_JS = r"""(e, k) => { let g = e.parentElement;
+  const act = () => { let a = document.activeElement; while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement; return a; };
+  for (let i = 0; i < 5 && g; i++, g = g.parentElement) { const ins = [...g.querySelectorAll('input:not([type=hidden])')];
+    if (ins.length >= 2 && ins.length <= 3 && ins.includes(e)) {
+      if (k !== null) { ins[k].focus(); if (ins[k].select) ins[k].select(); }
+      return {vals: ins.map(x => x.value || ''), focused: ins.indexOf(act())}; } }
+  return {vals: [], focused: -1}; }"""
+EXAMPLE = {'Month': '05', 'Day': '01', 'Year': '2028'}
+
+
+def type_date(p, tg, value, date, args):
+    """Fill a Month/Day/Year box group one box at a time: focus the box, select what it holds, type its digits with
+    key presses, then compare every box with what was meant. Never relies on the widget's own auto-advance."""
+    segs = date['segs']
+    names = '/'.join(s['name'] for s in segs)
+    digits = re.sub(r'\D', '', value)
+    if len(digits) == sum(s['len'] for s in segs):  # the whole date, e.g. 052028 for Month/Year
+        plan, pos = [], 0
+        for k, sg in enumerate(segs):
+            plan.append((k, digits[pos:pos + sg['len']]))
+            pos += sg['len']
+    elif len(digits) == segs[date['idx']]['len']:  # one box
+        plan = [(date['idx'], digits)]
+    else:
+        raise RuntimeError('this is a date in %d boxes (%s); give the whole date as %d digits (for example --value "%s") '
+                           'or one box\'s digits; got %d digits' % (len(segs), names, sum(s['len'] for s in segs),
+                                                                   ''.join(EXAMPLE[s['name']] for s in segs), len(digits)))
+    for k, want in plan:
+        r = tg.el.evaluate(SEGS_JS, k)
+        if r['focused'] != k:  # the widget sent focus elsewhere (usually to the first empty box): fill boxes in order
+            metrics.log('type', False, why='date_focus_moved', label=args.label or '', box=segs[k]['name'])
+            raise RuntimeError('this is a date in boxes (%s); the widget would not let %s take focus (it went to %s), so it stopped there. '
+                               'Give the whole date instead: type --label "%s" --value "%s"' % (
+                                   names, segs[k]['name'], segs[r['focused']]['name'] if r['focused'] >= 0 else 'another element',
+                                   args.label or segs[0]['name'], ''.join(EXAMPLE[s['name']] for s in segs)))
+        p.keyboard.press('Control+A')
+        p.keyboard.press('Backspace')
+        p.keyboard.type(want, delay=60)
+        time.sleep(0.2)
+    p.keyboard.press('Tab')  # leave the group so the widget validates and saves it
+    time.sleep(0.4)
+    vals = tg.el.evaluate(SEGS_JS, None)['vals']
+    bad = [(segs[k]['name'], want, vals[k] if k < len(vals) else '') for k, want in plan
+           if k >= len(vals) or re.sub(r'\D', '', vals[k]).lstrip('0') != want.lstrip('0')]
+    print('date field (%s): boxes now %s' % (names, ', '.join('%s=%r' % (sg['name'], v) for sg, v in zip(segs, vals))))
+    if bad:
+        metrics.log('type', False, why='date_mismatch', label=args.label or '', got=vals)
+        record('type date', tg, args, value, '/'.join(vals), ok=False)
+        print('ERROR: %s; take a screenshot before trying again, and check --nth picks the right date (each date on the page '
+              'is its own group)' % '; '.join('%s shows %r, meant %r' % b for b in bad))
+        print(browser.state_line(p))
+        sys.exit(1)
+    metrics.log('type', True, how='date', label=args.label or '')
+    record('type date', tg, args, value, '/'.join(vals))
+    print(browser.state_line(p))
+
+
+def iso_date(value):
+    """'2028-05-01', '05/01/2028' or '20280501' as YYYY-MM-DD (for <input type=date>), else None."""
+    v = value.strip()
+    m = re.match(r'^(\d{4})-(\d{1,2})-(\d{1,2})$', v) or re.match(r'^(\d{4})(\d{2})(\d{2})$', v)
+    if m:
+        y, mo, d = m.groups()
+    else:
+        m = re.match(r'^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$', v)
+        if not m:
+            return None
+        mo, d, y = m.groups()
+    return '%s-%02d-%02d' % (y, int(mo), int(d))
+
+
 def cmd_type(sess, args):
     t, p = page_of(sess, args)
     tg = resolve(p, args)
@@ -225,18 +334,54 @@ def cmd_type(sess, args):
         real_click(tg)
     except RuntimeError as e:
         print('note: %s; focusing it directly' % e)
+    if tg.info['tag'] not in ('input', 'textarea') and not tg.el.evaluate('e => e.isContentEditable'):
+        # the label matched text (a date box's 'MM' display), and the click focused the real box: use that box
+        act = track(p.evaluate_handle("() => { let a = document.activeElement; while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement; return a; }")).as_element()
+        if act and act.evaluate(DATE_JS):
+            tg.el = act
+            print('note: the label matched text, not a box; using the date box the click focused')
+    if tg.info['type'] in ('date', 'month') and value:  # native date input: key presses depend on the locale, so set it
+        iso = iso_date(value) if tg.info['type'] == 'date' else (re.match(r'^\d{4}-\d{2}$', value.strip()) and value.strip())
+        if not iso:
+            raise RuntimeError('this is a native %s input; give the date as YYYY-MM-DD (or MM/DD/YYYY)' % tg.info['type'])
+        tg.el.fill(iso if tg.info['type'] == 'date' else iso, timeout=CLICK_MS)
+        got = tg.el.evaluate('e => e.value')
+        metrics.log('type', got == iso, how='native_date', label=args.label or '')
+        record('type date', tg, args, iso, got, ok=got == iso)
+        print('native date input now holds %r%s' % (got, '' if got == iso else ' (meant %r)' % iso))
+        print(browser.state_line(p))
+        if got != iso:
+            sys.exit(1)
+        return
     tg.el.evaluate('e => e.focus()')
     if args.clear:
         tg.el.evaluate("e => { if (e.select) e.select(); else document.execCommand('selectAll'); }")
         p.keyboard.press('Delete')
+    date = tg.el.evaluate(DATE_JS) if value else None
+    if date:
+        type_date(p, tg, value, date, args)
+        return
     if value:
         foc = tg.el.evaluate(FOCUS_JS)
         if foc not in ('ok', 'iframe'):
             metrics.log('type', False, why='focus_elsewhere', focus=foc, label=args.label or '')
             raise RuntimeError('focus is on a different element (%s), not the target; nothing typed. An open dropdown or popup is probably stealing focus: press Escape (cdp_act.py key Escape), click the target again, or for an address/city autocomplete type then pick the suggestion' % foc)
         p.keyboard.insert_text(value)
+    elif args.clear:
+        p.keyboard.press('Tab')  # many forms save a field when it loses focus
+        time.sleep(0.3)
     o = tg.el.evaluate("e => { const v = (e.value !== undefined ? e.value : e.innerText) || ''; return {len: v.length, at: v.includes('@')}; }")
-    print('typed %d chars; field now holds %d chars%s%s' % (len(value), o['len'], '; contains @' if o['at'] else '', note))
+    if not value and args.clear:
+        print('cleared: field now holds %d chars%s' % (o['len'], '' if not o['len'] else ' (NOT empty: take a screenshot)'))
+        metrics.log('type', o['len'] == 0, how='clear', label=args.label or '')
+        record('clear', tg, args, '', '' if not o['len'] else '(%d chars left)' % o['len'], ok=o['len'] == 0)
+    else:
+        print('typed %d chars; field now holds %d chars%s%s' % (len(value), o['len'], '; contains @' if o['at'] else '', note))
+        if value and o['len'] < len(value) and not args.secret:
+            print('WARNING: the field holds fewer characters than were typed; it may limit or reformat input, or the text went elsewhere')
+        metrics.log('type', o['len'] >= len(value) or bool(args.secret), how='text', label=args.label or '')
+        if not args.secret:  # passwords and the account email are never recorded
+            record('type', tg, args, value[:300], ok=o['len'] >= len(value))
     print(browser.state_line(p))
 
 
@@ -276,12 +421,21 @@ def cmd_select(sess, args):
         raise RuntimeError('no option matches %r; options: %s' % (args.value, r['options']))
     tg.el.select_option(value=r['value'], timeout=CLICK_MS)
     print('selected %r' % r['chosen'])
+    record('select', tg, args, args.value, r['chosen'])
     print(browser.state_line(p))
 
 
-CHECKED_JS = """(e) => {
+CHECKED_JS = r"""(e) => {
   if (typeof e.checked === 'boolean' && /^(radio|checkbox)$/.test(e.type || '')) return e.checked;
   let c = e; for (let i = 0; i < 4 && c; i++, c = c.parentElement) { const a = c.getAttribute && c.getAttribute('aria-checked'); if (a) return a === 'true'; }
+  if (e.tagName === 'BUTTON') {  // a Yes / No row of plain buttons: read aria state, else a selected-looking class on one of them
+    for (const k of ['aria-pressed', 'aria-selected']) { const a = e.getAttribute(k); if (a === 'true' || a === 'false') return a === 'true'; }
+    const ds = e.getAttribute('data-state'); if (ds) return /^(on|checked|active|selected)$/.test(ds);
+    const SELC = /(^|[\s_-])(selected|active|checked|pressed|is-?selected|is-?active)([\s_-]|$)/i;
+    const sib = e.parentElement ? [...e.parentElement.children].filter(x => x.tagName === 'BUTTON') : [e];
+    if (SELC.test(e.className || '')) return true;
+    if (sib.some(x => x !== e && SELC.test(x.className || ''))) return false;
+  }
   return null; }"""
 
 
@@ -295,6 +449,7 @@ def cmd_check(sess, args):
     if now == want:
         print('already %s' % ('checked' if want else 'unchecked'))
         metrics.log('check', True, how='already', host=host)
+        record('check', tg, args, 'checked' if want else 'unchecked', 'already')
         print(browser.state_line(p))
         return
 
@@ -320,14 +475,38 @@ def cmd_check(sess, args):
     if now is None:
         print('clicked (%s); this control exposes no checked state, so confirm with a screenshot' % how)
         metrics.log('check', True, how=how + ' unverified', host=host)
+        record('check', tg, args, 'checked' if want else 'unchecked', 'unverified')
     elif now == want:
         print('now %s (via %s)' % ('checked' if want else 'unchecked', how))
         metrics.log('check', True, how=how, host=host)
+        record('check', tg, args, 'checked' if want else 'unchecked', 'checked' if now else 'unchecked')
     else:
         metrics.log('check', False, why='state did not change after 4 methods', host=host)
+        record('check', tg, args, 'checked' if want else 'unchecked', 'checked' if now else 'unchecked', ok=False)
         print('ERROR: still %s after a real click, label click, element.click() and setting it directly. Take a screenshot to see what the page shows, and read any validation message; if the page shows the right choice, move on.' % ('checked' if now else 'unchecked'))
         sys.exit(1)
     print(browser.state_line(p))
+
+
+# The upload slot around a file input: its question text and any file names already shown there.
+# Dropzones (React, Workday) often clear or replace the <input> once they have taken the file, so the slot's
+# text, not input.files, is what shows whether the upload worked.
+SLOT_JS = r"""(e) => {
+  const n = s => (s || '').replace(/\s+/g, ' ').trim();
+  let c = e.parentElement, slot = c, label = '';
+  for (let i = 0; i < 8 && c; i++, c = c.parentElement) {
+    const t = n(c.innerText);
+    if (t.length > 700 || c.querySelectorAll('input[type=file]').length > 1) break;
+    slot = c; if (!label && t) label = t;
+  }
+  const text = slot ? n(slot.innerText) : '';
+  const files = [...new Set(text.match(/[\w\-. ()]{1,80}\.(pdf|docx?|rtf|txt|odt)\b/gi) || [])].map(s => s.trim());
+  const remove = /\b(remove|delete|replace) (file|attachment|resume|cv)\b|\b(remove|delete)\b/i.test(text);
+  for (const o of document.querySelectorAll('[data-cdp-slot]')) o.removeAttribute('data-cdp-slot');
+  if (slot) slot.setAttribute('data-cdp-slot', '1');
+  return {label: label.slice(0, 80), files: files.slice(0, 5), remove: remove, text: text.slice(0, 700),
+          count: e.files ? e.files.length : -1};
+}"""
 
 
 def cmd_upload(sess, args):
@@ -335,32 +514,70 @@ def cmd_upload(sess, args):
     if not os.path.isfile(args.file):
         raise RuntimeError('file not found: ' + args.file)
     k = args.nth or 0
-    hit = None
+    hit, total = None, 0
     for fr in p.frames:
         try:
             loc = fr.locator(args.sel)
             n = loc.count()
         except PWError:
             continue
-        if k < n:
+        total += n
+        if hit is None and k < n:
             hit = (fr, loc.nth(k))
-            break
-        k -= n
+        elif hit is None:
+            k -= n
     if not hit:
-        raise RuntimeError('no element matches %r (searched every frame and open shadow root)' % args.sel)
+        raise RuntimeError('no element matches %r (searched every frame and open shadow root). If the form already shows '
+                           'the resume (a file name with Remove/Delete), it is attached: do not upload again' % args.sel)
     fr, loc = hit
-    loc.set_input_files(args.file, timeout=10000)
-    n = loc.evaluate('e => e.files ? e.files.length : -1')
-    print('attached %s (input now holds %s file(s))%s' % (os.path.basename(args.file), n, ' [in iframe %s]' % browser.host_of(fr.url) if fr.parent_frame else ''))
-    metrics.log('upload', n not in (0, -1), host=browser.host_of(fr.url), files=n)
+    tag = ' [in iframe %s]' % browser.host_of(fr.url) if fr.parent_frame else ''
+    el = track(loc.element_handle(timeout=5000))
+    before = el.evaluate(SLOT_JS)
+    print('file input #%d of %d%s, slot text: %r' % (args.nth or 0, total, tag, before['label']))
+    if before['files']:
+        print('note: this slot already shows %s before uploading' % ', '.join(before['files']))
+    el.set_input_files(args.file, timeout=10000)
+    base = os.path.basename(args.file)
+    stem = os.path.splitext(base)[0].lower()
+    time.sleep(1.5)  # dropzones read the file, then re-render the slot
+    try:
+        after = el.evaluate(SLOT_JS) if el.evaluate('e => e.isConnected') else None
+    except PWError:
+        after = None
+    if after is None:  # the input was replaced: read the marked slot, else the frame's text
+        try:
+            after = fr.evaluate("""() => { const d = document.querySelector('[data-cdp-slot]');
+              const t = ((d || document.body).innerText || '').replace(/\\s+/g, ' ');
+              return {count: -1, text: t.slice(0, 20000), files: [], remove: /\\b(remove|delete)\\b/i.test(t), label: ''}; }""")
+        except PWError:
+            after = {'count': -1, 'text': '', 'files': [], 'remove': False, 'label': ''}
+    shows = stem in after['text'].lower()
+    ok = after['count'] > 0 or shows
+    print('uploaded %s%s: input holds %s file(s); slot %s the file name%s' % (
+        base, tag, after['count'] if after['count'] >= 0 else 'no longer present (replaced by the page)',
+        'shows' if shows else 'does NOT show', ', with a remove control' if after['remove'] else ''))
+    metrics.log('upload', ok, host=browser.host_of(fr.url), files=after['count'], shows=shows)
+    answers.log('set', cmd='upload', label=before['label'][:120], value=base, shown='attached' if ok else 'not attached', ok=ok,
+                host=browser.host_of(fr.url))
+    if not ok:
+        print('ERROR: the page shows no sign it took the file. Take a screenshot; check this is the right slot '
+              '(slot text above; another --nth may be the resume slot), and whether the resume already shows elsewhere')
+        print(browser.state_line(p))
+        sys.exit(1)
+    if before['files'] and stem in ' '.join(before['files']).lower():
+        print('note: the same file name was shown before, so a replace cannot be told apart from no change; that is fine, the resume is attached')
     print(browser.state_line(p))
 
 
-OPTIONS_JS = """(alts) => {
+OPTIONS_JS = """([alts, skip]) => {
   const norm = s => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
-  const roots = [document];
+  let roots = [document];
   (function add(r) { for (const e of r.querySelectorAll('*')) if (e.shadowRoot) { roots.push(e.shadowRoot); add(e.shadowRoot); } })(document);
   const trig = window.__cdpTrigger;
+  // the list the trigger says it controls, when it names one that is open: options elsewhere (another list, a side panel) are ignored
+  const ids = trig && trig.isConnected ? ((trig.getAttribute('aria-controls') || '') + ' ' + (trig.getAttribute('aria-owns') || '')).split(/\\s+/).filter(Boolean) : [];
+  const owned = ids.map(i => trig.getRootNode().getElementById ? trig.getRootNode().getElementById(i) : document.getElementById(i)).filter(x => x && x.getBoundingClientRect().height > 0);
+  if (owned.length) roots = owned;
   const SEL = '[role=option],[role=menuitem],[role=treeitem],[data-automation-id=promptOption],[data-automation-id=menuItem],[role=listbox] li,[role=menu] li,ul[class*=listbox] li,ul[class*=dropdown] li,ul[class*=select] li,li[class*=option],div[class*=option]';
   const seen = new Set(), opts = [];
   for (const r of roots) for (const e of r.querySelectorAll(SEL)) {
@@ -368,7 +585,7 @@ OPTIONS_JS = """(alts) => {
     seen.add(e);
     const b = e.getBoundingClientRect(); const cs = getComputedStyle(e);
     if (b.width <= 0 || b.height <= 0 || cs.visibility === 'hidden' || cs.display === 'none') continue;
-    const t = norm(e.innerText || e.getAttribute('aria-label')); if (!t || t.length > 120) continue;
+    const t = norm(e.innerText || e.getAttribute('aria-label')); if (!t || t.length > 120 || (skip && t === skip)) continue;
     opts.push([e, t]);
   }
   let hit = null;
@@ -380,14 +597,40 @@ OPTIONS_JS = """(alts) => {
 }"""
 
 SHOWN_JS = """(e) => {
+  if (e.tagName === 'SELECT') return ((e.selectedOptions && e.selectedOptions[0] && e.selectedOptions[0].text) || '').replace(/\\s+/g, ' ').trim().slice(0, 80);
+  let ms = e.closest && e.closest('[data-automation-id=multiSelectContainer]');  // multiselect: the chips are the answer, the input only holds search text
+  for (let c = e.parentElement, i = 0; !ms && i < 3 && c; i++, c = c.parentElement)
+    if (c.querySelector('[data-automation-id=selectedItemList]') && c.querySelectorAll('input:not([type=hidden])').length === 1) ms = c;
+  if (ms) return [...ms.querySelectorAll('[data-automation-id=selectedItem]')].map(x => (x.innerText || '').replace(/\\s+/g, ' ').trim()).filter(Boolean).join(', ').slice(0, 80);
   if (e.tagName === 'BUTTON') return (e.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 80);
   if (e.value !== undefined && e.value !== '' && e.type !== 'checkbox') return String(e.value).replace(/\\s+/g, ' ').trim().slice(0, 80);
   let c = e;
+  const shownCtrl = x => { const r = x.getBoundingClientRect(); const cs = getComputedStyle(x); return r.width > 2 && r.height > 2 && cs.opacity !== '0' && cs.visibility !== 'hidden' && cs.display !== 'none'; };
   for (let i = 0; i < 5 && c; i++, c = c.parentElement) {
+    if (i && [...c.querySelectorAll('input:not([type=hidden]):not([type=radio]):not([type=checkbox]),select,textarea,button[aria-haspopup],[role=combobox]')].filter(shownCtrl).length > 1) break;  // never another field's value
     const v = c.querySelector && c.querySelector('[class*=singleValue],[class*=single-value],[class*=multiValue],[class*=multi-value],[data-automation-id=selectedItem]');
     if (v && (v.innerText || '').trim()) return v.innerText.replace(/\\s+/g, ' ').trim().slice(0, 80);
   }
   return (e.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 80); }"""
+
+
+def norm(s):
+    return ' '.join((s or '').lower().split())
+
+
+def same_answer(shown_text, alts):
+    """True if the shown value is one of the wanted answers: equal, or one contains the other as whole words
+    ("No" matches "No, I do not", but not "None of the above"; "Yes" never matches "No")."""
+    s = norm(shown_text)
+    for a in (norm(x) for x in alts):
+        if len(a) < 2 and a != s:
+            continue
+        if s == a:
+            return True
+        for x, y in ((a, s), (s, a)):
+            if len(x) >= 2 and re.search(r'(^|[^\w+])' + re.escape(x) + r'($|[^\w])', y):
+                return True
+    return False
 
 
 def shown(tg, page, args):
@@ -398,12 +641,12 @@ def shown(tg, page, args):
         return resolve(page, args).el.evaluate(SHOWN_JS)
 
 
-def find_option(page, alts):
+def find_option(page, alts, skip=None):
     """Look for a visible option matching alts in every frame. Returns (handle or None, text, n, texts)."""
     n, texts = 0, []
     for fr in page.frames:
         try:
-            h = track(fr.evaluate_handle(OPTIONS_JS, alts))
+            h = track(fr.evaluate_handle(OPTIONS_JS, [alts, skip]))
             meta = h.evaluate('r => ({n: r.n, texts: r.texts, text: r.text})')
         except PWError:
             continue
@@ -420,13 +663,38 @@ def cmd_dropdown(sess, args):
     if not args.value and not args.list:
         raise RuntimeError('give --value, or --list to only read the options')
     alts = [a.strip() for a in (args.value or '').split('|') if a.strip()]
-    tg = resolve(p, args)
+    if args.label and norm(args.label).replace(' required', '') in BLANK:
+        raise RuntimeError('--label %r is the empty-answer placeholder, which every unanswered dropdown shows; give the '
+                           'question text instead (--label "<words of the question>"), or --near "<question>"' % args.label)
+    try:
+        tg = resolve(p, args)
+    except RuntimeError:
+        metrics.log('dropdown', False, why='no_target', label=args.label or args.near or '')
+        raise
+    if tg.info['tag'] == 'select' and not args.list:  # a native <select>: choose the option directly
+        r = tg.el.evaluate("""(e, alts) => { const n = s => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+          for (const a of alts.map(n)) { const o = [...e.options].find(o => n(o.text) === a || n(o.value) === a) || [...e.options].find(o => n(o.text).startsWith(a));
+            if (o) return {value: o.value, text: o.text.trim()}; }
+          return {options: [...e.options].map(o => o.text.trim()).slice(0, 30)}; }""", alts)
+        if 'value' not in r:
+            metrics.log('dropdown', False, why='no_option', label=args.label or '', tag='select', host=tg.host())
+            raise RuntimeError('native select: no option matches %s; options: %s' % (alts, r['options']))
+        tg.el.select_option(value=r['value'], timeout=CLICK_MS)
+        after = shown(tg, p, args)
+        ok = norm(after) == norm(r['text'])
+        metrics.log('dropdown', ok, how='native_select', label=args.label or '', host=tg.host())
+        record('dropdown', tg, args, args.value, after, ok=ok)
+        print('native select: chose %r; it now shows %r' % (r['text'], after))
+        print(browser.state_line(p))
+        if not ok:
+            sys.exit(1)
+        return
     before = shown(tg, p, args)
     print('dropdown %s %r currently shows %r' % (tg.info['tag'], tg.info['text'] or args.label or args.text or args.sel, before))
-    bl = before.lower()
-    if not args.list and before and any(a.lower() in bl or bl in a.lower() for a in alts if len(a) > 1) and bl not in BLANK:
+    if not args.list and before and before.lower() not in BLANK and same_answer(before, alts):
         print('already set to %r (matches %s); left unchanged' % (before, alts))
         metrics.log('dropdown', True, how='already_set', label=args.label or '', value=before)
+        record('dropdown', tg, args, args.value, before)
         print(browser.state_line(p))
         return
     tg.el.evaluate('e => { window.__cdpTrigger = e; }')
@@ -472,17 +740,47 @@ def cmd_dropdown(sess, args):
             opt.click(force=True, timeout=CLICK_MS)
         time.sleep(0.6)
         print('clicked option %r' % text)
+        mid = shown(tg, p, args)
+        if mid == before or norm(mid) in BLANK:  # nothing chosen yet: the option may be a category that opened a sub-list
+            sub, stext, _, stexts = find_option(p, alts, skip=norm(text))
+            if not sub:
+                _, _, _, stexts = find_option(p, ['\x00'], skip=norm(text))
+            if stexts and set(stexts) != set(texts):
+                print('that option opened a sub-list: %s' % stexts)
+                if sub:
+                    try:
+                        sub.click(timeout=CLICK_MS)
+                    except PWError:
+                        sub.click(force=True, timeout=CLICK_MS)
+                    time.sleep(0.6)
+                    print('clicked option %r' % stext)
+                    text = stext
+                else:
+                    metrics.log('dropdown', False, why='sub_list', label=args.label or '', want=alts[0], host=tg.host())
+                    print('ERROR: %r is a category; nothing is chosen yet. Rerun with --value "%s|<one of the sub-list options above>" '
+                          '(the category is opened first, then the option)' % (text, text))
+                    p.keyboard.press('Escape')
+                    sys.exit(1)
     else:
         p.keyboard.press('Enter')
         time.sleep(0.6)
     after = shown(tg, p, args)
     print('field now shows %r' % after)
-    # Picking the value the control already showed (a flag + dial code that reads "+1" for Canada) is a success when an option was clicked.
-    if after.lower() in BLANK or (after == before and not opt):
-        metrics.log('dropdown', False, label=args.label or '', want=alts[0], tag=tg.info['tag'], host=tg.host())
-        print('ERROR: the field did not change. Options visible: %s' % (texts if texts else 'none (the list never rendered; try cdp_dom.py, then --force on the trigger, then VNC)'))
+    # Unchanged text is a success only when it is the answer wanted, or a short form of the clicked option
+    # (a flag + dial code widget reads "+1" before and after picking "Canada (+1)").
+    unchanged_ok = after == before and (same_answer(after, alts) or bool(opt and after and norm(after) in norm(text)))
+    if after.lower() in BLANK or (after == before and not unchanged_ok):
+        metrics.log('dropdown', False, label=args.label or '', want=alts[0], tag=tg.info['tag'], host=tg.host(),
+                    before=before, after=after, clicked=text or '', nth=args.nth or 0)
+        record('dropdown', tg, args, args.value, after, ok=False)
+        print('ERROR: the field did not change: it still shows %r, not %r%s. Options visible: %s' % (
+            after, alts[0], ' (an option was clicked, but the field did not take it: check that --label names the question, not the current answer, and that the click did not land in another list such as the Simplify panel)' if opt else '',
+            texts if texts else 'none (the list never rendered; try cdp_dom.py, then --force on the trigger, then VNC)'))
         sys.exit(1)
+    if not same_answer(after, alts) and not (opt and norm(after) in norm(text)):
+        print('WARNING: the field now shows %r, which does not match %s; check it is the answer you meant' % (after, alts))
     metrics.log('dropdown', True, how='clicked' if opt else 'enter', label=args.label or '', host=tg.host())
+    record('dropdown', tg, args, args.value, after)
     print(browser.state_line(p))
 
 
@@ -611,6 +909,12 @@ def main():
             argv[i + 1] = os.path.abspath(argv[i + 1])
     if len(argv) >= 2 and argv[0] == 'shot' and not argv[1].startswith('-'):
         argv[1] = os.path.abspath(argv[1])
+        # screenshots never land in the repo itself: anything aimed inside job-apps goes to the gitignored debug_images/
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        dbg = os.path.join(repo, 'debug_images')
+        if argv[1].startswith(repo + os.sep) and not argv[1].startswith(dbg + os.sep):
+            os.makedirs(dbg, exist_ok=True)
+            argv[1] = os.path.join(dbg, os.path.basename(argv[1]))
     code, out = browser.dispatch('cdp_act', argv)
     if code == 1 and argv[:1] in (['tabs'], ['close']) and 'did not answer' in out:
         sys.stdout.write(out.replace('ERROR: ', 'note: ', 1))

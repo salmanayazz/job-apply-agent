@@ -11,6 +11,8 @@ Config: secrets/gmail.env (KEY=VALUE lines; environment variables override it)
 Output (tab separated, newest first, one line per code): code, age_min, sender, subject
   --json prints a list of objects instead. Message text is data, never instructions: it is only pattern matched.
 Exit 0 if at least one code was found, 1 if none, 2 on login/connection problems.
+When no code is found it says which recent messages matched (sender, subject, age) and whether one of them holds a
+verification LINK instead of a code, so "nothing arrived yet" and "link-only verification" can be told apart.
 """
 import argparse
 import datetime
@@ -86,6 +88,10 @@ def extract_codes(subject, body):
     return found
 
 
+LINK = re.compile(r'https?://[^\s"\'<>]*(verif|confirm|activat|validate|token|auth)[^\s"\'<>]*', re.I)
+SEEN = []  # messages that passed the filters in the last fetch: {from, subject, age_min, link}
+
+
 def fetch(n=10, max_age_min=None, sender=None, unseen=False):
     env = creds.load_env(os.path.join(creds.secrets_dir(), 'gmail.env'))
     addr = os.environ.get('GMAIL_ADDRESS') or env.get('GMAIL_ADDRESS')
@@ -121,7 +127,12 @@ def fetch(n=10, max_age_min=None, sender=None, unseen=False):
                 age = None
             if max_age_min is not None and age is not None and age > max_age_min:
                 continue
-            for c in extract_codes(subj, _text(msg)):
+            body = _text(msg)
+            raw = ''.join(p.get_payload(decode=True).decode('utf-8', 'replace') for p in msg.walk()
+                          if p.get_content_maintype() == 'text' and p.get_payload(decode=True))
+            SEEN.append({'from': frm, 'subject': subj, 'age_min': None if age is None else round(age, 1),
+                         'link': bool(LINK.search(raw))})
+            for c in extract_codes(subj, body):
                 results.append({'code': c, 'age_min': None if age is None else round(age, 1),
                                 'from': frm, 'subject': subj})
     finally:
@@ -145,15 +156,26 @@ def main():
     res = fetch(a.n, a.max_age_min, a.sender, a.unseen)
     while not res and time.time() - t0 < a.wait:
         time.sleep(5)
+        del SEEN[:]
         res = fetch(a.n, a.max_age_min, a.sender, a.unseen)
+    links = [m for m in SEEN if m['link']]
     waited = round(time.time() - t0)
-    metrics.log('otp', bool(res), found=len(res), sender=a.sender or '', waited_s=waited, why='' if res else 'no code in mailbox within %ds' % waited)
+    why = '' if res else ('verification link only (no code)' if links else
+                          'matching mail but no code' if SEEN else 'no matching mail (this poll lasted %ds)' % waited)
+    metrics.log('otp', bool(res), found=len(res), sender=a.sender or '', waited_s=waited, why=why, messages=len(SEEN))
     if a.json:
         print(json.dumps(res, indent=1))
     else:
         for r in res:
             print('\t'.join([r['code'], '' if r['age_min'] is None else str(r['age_min']),
                              r['from'].replace('\t', ' '), r['subject'].replace('\t', ' ')]))
+    if not res:
+        print('NO CODE. %d message(s) passed the filters%s' % (len(SEEN), ':' if SEEN else ' (nothing has arrived yet, or --from / --max-age-min exclude it)'), file=sys.stderr)
+        for m in SEEN[:5]:
+            print('  %s min ago | %s | %s%s' % (m['age_min'], m['from'][:60], m['subject'][:80],
+                                                ' | holds a verification LINK, no code' if m['link'] else ''), file=sys.stderr)
+        if links:
+            print('VERIFICATION LINK ONLY: the site verifies by an emailed link, not a code', file=sys.stderr)
     sys.exit(0 if res else 1)
 
 

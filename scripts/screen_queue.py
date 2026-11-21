@@ -51,7 +51,9 @@ NO_SPONSOR = re.compile(r'without (the )?(need for )?(current or future |future 
                         r'(provide |offer |support )?(visa |immigration |employment )?sponsor|'
                         r'no (visa |h-?1b )?sponsorship|not eligible for (visa )?sponsorship|'
                         r'(legal |legally )?authori[sz]ation to work in the (u\.?s\.?|united states)[^.]{0,40}\b(is )?required|'
-                        r'must be (legally )?authori[sz]ed to work in the (u\.?s\.?|united states)', re.I)
+                        r'must be (legally )?authori[sz]ed to work in the (u\.?s\.?|united states)|'
+                        r'must (have|possess|hold) (current |valid |legal |permanent )*(u\.?s\.? |united states )?work authori[sz]ation|'
+                        r'(authori[sz]ed|authori[sz]ation|eligible) to work in the (u\.?s\.?|united states)[^.]{0,60}\b(now and in the future|both now and in the future)', re.I)
 GRAD_TITLE = re.compile(r'\b(ms|m\.s\.|masters?|master\'s|ph\.?d|doctoral|graduate student)\b', re.I)
 GRAD_ONLY = re.compile(r'(pursuing|enrolled in|currently in|student in)\s+(a |an )?(master\'?s|masters|ms|ph\.?d|doctoral|graduate)', re.I)
 US_SCHOOL = re.compile(r'(enrolled|pursuing)[^.]{0,60}(academic|degree|study)\s+(program|programme)[^.]{0,40}(physically )?(located )?in the (u\.?s\.?|united states)|(enrolled|enrollment|pursuing|attending|student)[^.]{0,80}(college|university|school|degree program|institution)[^.]{0,40}\b(located )?in the (u\.?s\.?|united states)\b|'
