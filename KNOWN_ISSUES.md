@@ -21,7 +21,7 @@ Only one application has gone through so far: Rivian/VW, Summer 2027 (2026-11-13
 - Western Digital SmartRecruiters (no fields found): `find.js`/`dom.js` now read open shadow roots. Closed shadow roots are still invisible.
 - Roblox Greenhouse embed: recipe added to the rules; which URL form works is unknown.
 - Copart Workday create-account loop: rules now say to fill Verify New Password too. Cause not confirmed.
-- Email verification (Sage, T-Mobile, ASML, ByteDance): rules now use `gmail_otp.py`. Untested on a live run; it needs GMAIL_ADDRESS and GMAIL_APP_PASSWORD in the environment the subagent's shell has (not confirmed where they are set).
+- Email verification (Sage, T-Mobile, ASML, ByteDance): rules now use `gmail_otp.py`. Untested on a live run; it reads `secrets/gmail.env` (login confirmed 2026-11-20).
 - Still TODO in `applicant_profile.txt`: professional reference (True Rx). Amazon needs an `amazon.jobs` entry in the site password list.
 - 2026-11-19: `clear_preventable.py --apply` removed 55 listings with fixable failures from `attempted_jobs.txt` so they are retried (backup: `data/attempted_jobs.txt.bak-*`).
 

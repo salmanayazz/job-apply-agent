@@ -5,7 +5,7 @@ Usage: gmail_otp.py [-n N] [--max-age-min M] [--from SUBSTR] [--unseen] [--json]
   --max-age-min M  ignore messages older than M minutes
   --from SUBSTR    only messages whose From header contains SUBSTR (case-insensitive)
   --unseen         only unread messages (reading uses BODY.PEEK, so nothing gets marked read either way)
-Env:
+Config: secrets/gmail.env (KEY=VALUE lines; environment variables override it)
   GMAIL_ADDRESS        the account
   GMAIL_APP_PASSWORD   a Google app password (needs 2-step verification; IMAP must be enabled). Not the login password.
 Output (tab separated, newest first, one line per code): code, age_min, sender, subject
@@ -26,6 +26,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import creds  # noqa: E402
 import metrics  # noqa: E402
 
 HOST = 'imap.gmail.com'
@@ -86,10 +87,12 @@ def extract_codes(subject, body):
 
 
 def fetch(n=10, max_age_min=None, sender=None, unseen=False):
-    addr, pw = os.environ.get('GMAIL_ADDRESS'), os.environ.get('GMAIL_APP_PASSWORD')
+    env = creds.load_env(os.path.join(creds.secrets_dir(), 'gmail.env'))
+    addr = os.environ.get('GMAIL_ADDRESS') or env.get('GMAIL_ADDRESS')
+    pw = os.environ.get('GMAIL_APP_PASSWORD') or env.get('GMAIL_APP_PASSWORD')
     if not addr or not pw:
         metrics.log('otp', False, why='GMAIL_ADDRESS/GMAIL_APP_PASSWORD not set')
-        raise SystemExit('set GMAIL_ADDRESS and GMAIL_APP_PASSWORD (a Google app password)')
+        raise SystemExit('set GMAIL_ADDRESS and GMAIL_APP_PASSWORD (a Google app password) in secrets/gmail.env')
     try:
         M = imaplib.IMAP4_SSL(HOST)
         M.login(addr, pw.replace(' ', ''))

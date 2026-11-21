@@ -47,6 +47,20 @@
       }
     }
   }
+  // Fallback for questions whose text is a plain element above the control (no <label for>, no aria-label): use the tightest
+  // ancestor that holds exactly one control and whose text contains the wanted label. Ranked after every real label match.
+  if (spec.label && !cands.length) {
+    const want = norm(spec.label);
+    const CTRL = 'input:not([type=hidden]),select,textarea,[role=combobox],button[aria-haspopup],[aria-haspopup=listbox],[role=textbox]';
+    for (const D of docs) for (const e of D.querySelectorAll(CTRL)) {
+      let c = e.parentElement;
+      for (let i = 0; i < 4 && c; i++, c = c.parentElement) {
+        const t = norm(c.innerText); if (t.length > 400) break;
+        if (c.querySelectorAll(CTRL).length > 1) break;
+        if (t.includes(want)) { cands.push([e, 3]); break; }
+      }
+    }
+  }
   // Custom radios/checkboxes hide the real input and show its label: accept those, and click the label.
   const proxyOf = e => (/^(radio|checkbox)$/.test(e.type || '') && !vis(e) && e.labels) ? ([...e.labels].find(vis) || null) : null;
   cands = cands.filter(c => vis(c[0]) || proxyOf(c[0]));

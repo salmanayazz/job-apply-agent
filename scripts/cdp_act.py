@@ -19,6 +19,7 @@ Every command acts on the visible tab unless --tab N is given (N = index from `t
   select --label "Country" | --sel CSS   --value "Canada"        (native <select>: matches option text or value)
   check  --label "I agree" | --sel CSS   [--off] [--near "question text"]   (checkbox / radio)
   upload --sel "input[type=file]" --file /path/to/file [--nth N]
+  dropdown --label "Phone Device Type" --list                     read the options first (opens, prints, closes); then pick from them
   dropdown --label "Phone Device Type" --value "Mobile"       custom (non-native) dropdown: opens it, waits for the options, clicks the match.
                                                               --value accepts alternatives: "British Columbia|BC". On failure it prints the options it saw.
   shot   [PATH] [--full]                 save a PNG screenshot (default /home/hermes/scratch/shot.png)
@@ -416,12 +417,14 @@ def find_option(page, alts):
 def cmd_dropdown(sess, args):
     """Custom (non-native) dropdown: Workday prompts, Oracle comboboxes, React selects."""
     t, p = page_of(sess, args)
-    alts = [a.strip() for a in args.value.split('|') if a.strip()]
+    if not args.value and not args.list:
+        raise RuntimeError('give --value, or --list to only read the options')
+    alts = [a.strip() for a in (args.value or '').split('|') if a.strip()]
     tg = resolve(p, args)
     before = shown(tg, p, args)
     print('dropdown %s %r currently shows %r' % (tg.info['tag'], tg.info['text'] or args.label or args.text or args.sel, before))
     bl = before.lower()
-    if before and any(a.lower() in bl or bl in a.lower() for a in alts if len(a) > 1) and bl not in BLANK:
+    if not args.list and before and any(a.lower() in bl or bl in a.lower() for a in alts if len(a) > 1) and bl not in BLANK:
         print('already set to %r (matches %s); left unchanged' % (before, alts))
         metrics.log('dropdown', True, how='already_set', label=args.label or '', value=before)
         print(browser.state_line(p))
@@ -443,7 +446,17 @@ def cmd_dropdown(sess, args):
     except RuntimeError as e:
         print('note: %s; trying a script click' % e)
         tg.el.evaluate('e => e.click()')
+    if args.list:
+        # read-only: show what the list offers so the answer can be chosen from real options, not guessed
+        time.sleep(1.5)
+        _, _, n, texts = find_option(p, ['\x00'])
+        print('options (%d): %s' % (n, texts if texts else 'none rendered (an async list may need typed text: type a few letters, then run dropdown --list again)'))
+        p.keyboard.press('Escape')
+        print(browser.state_line(p))
+        return
     opt, text, n, texts = poll(6)
+    if texts:
+        print('options offered: %s' % texts)
     if not opt:
         # no list or no match: type to filter, then look again, then try Enter
         print('no matching option after opening (saw %d options); typing %r to filter' % (n, alts[0]))
@@ -464,7 +477,8 @@ def cmd_dropdown(sess, args):
         time.sleep(0.6)
     after = shown(tg, p, args)
     print('field now shows %r' % after)
-    if after == before or after.lower() in BLANK:
+    # Picking the value the control already showed (a flag + dial code that reads "+1" for Canada) is a success when an option was clicked.
+    if after.lower() in BLANK or (after == before and not opt):
         metrics.log('dropdown', False, label=args.label or '', want=alts[0], tag=tg.info['tag'], host=tg.host())
         print('ERROR: the field did not change. Options visible: %s' % (texts if texts else 'none (the list never rendered; try cdp_dom.py, then --force on the trigger, then VNC)'))
         sys.exit(1)
@@ -545,7 +559,7 @@ def parser():
     p = sub.add_parser('check', parents=[target]); p.add_argument('--off', action='store_true'); p.set_defaults(fn=cmd_check)
     p = sub.add_parser('upload', parents=[common]); p.add_argument('--sel', required=True); p.add_argument('--file', required=True)
     p.add_argument('--nth', type=int, default=0); p.set_defaults(fn=cmd_upload)
-    p = sub.add_parser('dropdown', parents=[target]); p.add_argument('--value', required=True); p.set_defaults(fn=cmd_dropdown)
+    p = sub.add_parser('dropdown', parents=[target]); p.add_argument('--value'); p.add_argument('--list', action='store_true', help='only open the list and print its options'); p.set_defaults(fn=cmd_dropdown)
     p = sub.add_parser('shot', parents=[common]); p.add_argument('path', nargs='?'); p.add_argument('--full', action='store_true'); p.set_defaults(fn=cmd_shot)
     p = sub.add_parser('wait', parents=[common]); p.add_argument('--text'); p.add_argument('--sel')
     p.add_argument('--seconds', type=float); p.add_argument('--timeout', type=float, default=15); p.set_defaults(fn=cmd_wait)

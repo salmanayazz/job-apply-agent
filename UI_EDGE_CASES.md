@@ -13,6 +13,13 @@ Add an entry whenever an odd page or tool behaviour breaks a run. Format: **widg
 - **Phone country list (Deliveroo)** - open list steals focus; `type` refuses and says press Escape. City autocomplete: type 3-4 letters, click suggestion. fixed (autocomplete untested)
 - **Terms/privacy dialog (Bombardier)** - Accept enables only after scrolling the dialog itself to the bottom. fixed (rule)
 - **Trap fields** (robots only, honeypot) - never fill. fixed
+- **Greenhouse phone-country select next to a Country label (Astronics)** - `dropdown --label Country` hits the flag + dial-code widget, which reads "+1", so "Canada" looked unchanged and the run stopped. Clicking an option now counts as success even if the shown text is the same. fixed (mock-untested)
+- **Question text that is not a `<label>` (Neogen Workday)** - `--label` found nothing for yes/no buttons whose question is a plain div. `find.js` falls back to the tightest ancestor with one control and matching text. fixed (mock-untested)
+- **Workday MM/DD/YYYY segments (Neogen)** - typing into Day/Year while Month holds focus is refused (`focus_elsewhere`). Rule: type the whole date digits into Month. fixed (rule)
+- **Resume already attached by Simplify (Lucid)** - `upload` found no file input because the form showed the resume. Rule: look first. fixed (rule)
+- **Greenhouse async react-select (Heartflow university/state)** - typing a partial name shows "No options"; needs another search form or an Other entry. open (rule only; not reproduced)
+- **Oracle email verification (Tektronix/Ralliant)** - `gmail_otp.py` found no Gmail config in the subagent shell. It now reads `secrets/gmail.env` (environment variables still override). Live login works; no code seen yet. fixed (live-ok for login)
+- **Custom dropdowns guessed and retried (Greenhouse)** - the agent never saw the options. `dropdown --list` opens, prints the options and closes; a failed pick also prints what was offered. fixed (mock-tested)
 
 ## Page structure
 - **Iframes of any origin (iCIMS same-origin, Greenhouse cross-origin embeds)** and **open shadow roots (SmartRecruiters)** - since the Playwright switch every frame is searched by cdp_act/cdp_dom/upload, items tagged `[in iframe <host>]`. Closed shadow roots stay invisible to them (simplify_autofill pierces them with raw CDP). fixed (mock-tested; cross-origin live untested)

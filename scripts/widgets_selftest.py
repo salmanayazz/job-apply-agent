@@ -49,6 +49,8 @@ try:
     T.check('type finds a field inside an open shadow root', rc == 0 and tab.js("document.getElementById('host').shadowRoot.getElementById('gn').value") == 'Ann', o)
     rc, o = tab.act('click', '--text', 'Continue')
     T.check('click finds a button inside an open shadow root', rc == 0 and tab.js("document.getElementById('host').shadowRoot.getElementById('nx').dataset.hit") == '1', o)
+    rc, o = tab.act('dropdown', '--label', 'Phone Device Type', '--list')
+    T.check('dropdown --list prints the real options without choosing', rc == 0 and 'options (' in o and 'mobile' in o.lower(), o)
     rc, o = tab.act('dropdown', '--label', 'Phone Device Type', '--value', 'Mobile')
     T.check('Workday-style dropdown: list renders late, option clicked', rc == 0 and tab.js("document.getElementById('dd').innerText") == 'Mobile', o)
     rc, o = tab.act('dropdown', '--label', 'Province', '--value', 'British Columbia|BC')
