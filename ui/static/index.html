@@ -2,9 +2,9 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Applications</title>
 <style>
-:root{--bg:#f6f7f9;--fg:#1c2330;--mut:#667085;--card:#fff;--bd:#d9dee7;--acc:#2f5bea;
+:root{--bg:#f6f7f9;--fg:#1c2330;--mut:#667085;--card:#fff;--bd:#d9dee7;--acc:#2f5bea;--MANUAL:#0e7490;
   --APPLIED:#127a3d;--FAILED:#b42318;--UNCONFIRMED:#b54708;--BLOCKED:#6941c6;--SKIPPED:#667085;--INPROGRESS:#2f5bea;--OTHER:#667085}
-@media (prefers-color-scheme:dark){:root{--bg:#12151b;--fg:#e6e9ef;--mut:#98a2b3;--card:#1b2029;--bd:#2d3542;--acc:#7c9bff;
+@media (prefers-color-scheme:dark){:root{--bg:#12151b;--fg:#e6e9ef;--mut:#98a2b3;--card:#1b2029;--bd:#2d3542;--acc:#7c9bff;--MANUAL:#22d3ee;
   --APPLIED:#4ade80;--FAILED:#f87171;--UNCONFIRMED:#fbbf24;--BLOCKED:#b39ddb;--SKIPPED:#98a2b3;--INPROGRESS:#7c9bff;--OTHER:#98a2b3}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,sans-serif;height:100vh;display:flex;flex-direction:column}
@@ -52,6 +52,21 @@ textarea{flex:1;height:60px;font:inherit;padding:6px;border:1px solid var(--bd);
 .v{display:flex;flex-direction:column;gap:6px}
 #verdict-success.on{background:var(--APPLIED);border-color:var(--APPLIED)}#verdict-failure.on{background:var(--FAILED);border-color:var(--FAILED)}
 #saved{color:var(--mut);font-size:12px}
+.chk{color:var(--APPLIED);font-weight:700;margin-right:4px}
+#audit-box{display:flex;flex-direction:column;gap:4px;min-width:170px;font-size:13px}
+#audit-box label{display:flex;gap:6px;align-items:center;font-weight:600}
+#audit-info{color:var(--mut);font-size:12px;max-width:260px}
+#downloads{margin-left:auto;display:flex;gap:6px;align-items:center;font-size:12px}
+#downloads a{padding:5px 8px;border:1px solid var(--bd);border-radius:6px;text-decoration:none;background:var(--card)}
+.empty button{margin-top:10px}
+dialog{border:1px solid var(--bd);border-radius:8px;background:var(--card);color:var(--fg);width:min(560px,94vw);padding:16px}
+dialog::backdrop{background:#0006}
+dialog h3{margin:0 0 6px}dialog p{color:var(--mut);font-size:12px;margin:0 0 10px}
+dialog .row{display:flex;gap:8px;margin-bottom:8px;align-items:center}
+dialog input,dialog textarea{flex:1;font:inherit;padding:6px 8px;border:1px solid var(--bd);border-radius:6px;background:var(--bg);color:var(--fg)}
+dialog label{width:70px;color:var(--mut);font-size:12px}
+#m-msg{font-size:12px;min-height:16px;margin:4px 0 10px}#m-msg.err{color:var(--FAILED)}
+dialog .btns{display:flex;gap:8px;justify-content:flex-end}
 @media (max-width:800px){#body{flex-direction:column}#side{width:100%;height:40vh;border-right:0;border-bottom:1px solid var(--bd)}}
 </style></head><body>
 <div id="top">
@@ -59,7 +74,21 @@ textarea{flex:1;height:60px;font:inherit;padding:6px;border:1px solid var(--bd);
   <input id="search" data-testid="search" type="search" placeholder="Search company, role or location in every round">
   <div id="totals" data-testid="totals"></div>
   <label class="opt"><input type="checkbox" id="show-skipped"> show prescreen skips</label>
+  <label class="opt"><input type="checkbox" id="only-unaudited" data-testid="only-unaudited"> not audited only</label>
+  <button id="manual-new" data-testid="manual-new" title="Record a job you applied to yourself, so the bot never applies to it">+ Applied by hand</button>
 </div>
+<dialog id="manual-dialog">
+  <h3>I applied to this job by hand</h3>
+  <p>The bot will skip it from now on (by its URL and by company|role|location). Paste the Jobright link when you have it,
+    since that is the URL the bot sees; any job page works. Look up fills in what the page says and saves the description.</p>
+  <div class="row"><label for="m-url">Job URL</label><input id="m-url" type="url" placeholder="https://..."><button id="m-lookup">Look up</button></div>
+  <div class="row"><label for="m-company">Company</label><input id="m-company"></div>
+  <div class="row"><label for="m-role">Role</label><input id="m-role"></div>
+  <div class="row"><label for="m-location">Location</label><input id="m-location" placeholder="City, ST"></div>
+  <div class="row"><label for="m-note">Note</label><textarea id="m-note" rows="2" placeholder="optional"></textarea></div>
+  <div id="m-msg"></div>
+  <div class="btns"><button id="m-cancel">Cancel</button><button id="m-save" class="on">Record as applied</button></div>
+</dialog>
 <div id="body">
   <div id="side" data-testid="rounds"></div>
   <div id="main">
@@ -68,9 +97,14 @@ textarea{flex:1;height:60px;font:inherit;padding:6px;border:1px solid var(--bd);
       <button id="tab-desc" data-t="desc" class="on">Description</button><button id="tab-posting" data-t="posting">Posting</button>
       <button id="tab-resume" data-t="resume">Resume</button><button id="tab-answers" data-t="answers">Answers</button>
       <button id="tab-debug" data-t="debug">Debug</button>
+      <span id="downloads"></span>
     </div>
     <div id="view"><div class="empty">Nothing selected</div></div>
     <div id="review">
+      <div id="audit-box">
+        <label><input type="checkbox" id="audited" data-testid="audited"> Audited</label>
+        <span id="audit-info">Tick once the results were checked and are right, or the problem they showed was fixed.</span>
+      </div>
       <div class="v">
         <button id="verdict-success" data-testid="verdict-success">Good</button>
         <button id="verdict-failure" data-testid="verdict-failure">Bad</button>
@@ -81,9 +115,9 @@ textarea{flex:1;height:60px;font:inherit;padding:6px;border:1px solid var(--bd);
   </div>
 </div>
 <script>
-const GROUPS=['APPLIED','FAILED','UNCONFIRMED','BLOCKED','SKIPPED','IN PROGRESS','OTHER'];
-const LABEL={APPLIED:'applied',FAILED:'failed',UNCONFIRMED:'unconfirmed',BLOCKED:'blocked',SKIPPED:'skipped','IN PROGRESS':'in progress',OTHER:'other'};
-let rounds=[],all=[],cur=null,tab='desc',verdict='unreviewed',open=new Set(),q='',showSkipped=false;
+const GROUPS=['APPLIED','MANUAL','FAILED','UNCONFIRMED','BLOCKED','SKIPPED','IN PROGRESS','OTHER'];
+const LABEL={APPLIED:'applied',MANUAL:'applied by hand',FAILED:'failed',UNCONFIRMED:'unconfirmed',BLOCKED:'blocked',SKIPPED:'skipped','IN PROGRESS':'in progress',OTHER:'other'};
+let rounds=[],all=[],cur=null,tab='desc',verdict='unreviewed',open=new Set(),q='',showSkipped=false,onlyUnaudited=false;
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const col=g=>`var(--${g.replace(' ','')})`;
@@ -100,23 +134,23 @@ async function load(){
   const c=r.totals.counts;
   $('totals').innerHTML=`${r.totals.rounds} rounds · ${r.totals.total} listings `+
     GROUPS.filter(g=>c[g]).map(g=>chip(g,`${c[g]} ${LABEL[g]}`)).join(' ')+
-    (r.totals.success_rate!=null?` · ${r.totals.success_rate}% of tried applied`:'');
+    (r.totals.success_rate!=null?` · ${r.totals.success_rate}% of tried applied`:'')+` · ${r.totals.audited} audited`;
   if(!open.size&&rounds.length)open.add(rounds[0].run);
   renderSide();
   if(!cur){const first=visible(all.filter(x=>x.run===(rounds[0]||{}).run))[0];if(first)select(first.id)}
 }
-const visible=list=>list.filter(a=>showSkipped||q||a.group!=='SKIPPED');
+const visible=list=>list.filter(a=>(showSkipped||q||a.group!=='SKIPPED')&&!(onlyUnaudited&&a.audited));
 function itemHtml(a,withRound){
   return `<div class="item${cur&&cur.id===a.id?' sel':''}" data-id="${a.id}" data-testid="attempt-${a.id}">
     ${chip(a.group,a.group==='OTHER'?a.status:undefined)}${a.reapply?chip('IN PROGRESS','reapply queued'):''}
-    <b>${esc(a.company)||'(no company)'}</b><span class="m">${esc(a.role)}${a.location?' · '+esc(a.location):''}</span>
+    <b>${a.audited?'<span class="chk" title="audited">✓</span>':''}${esc(a.company)||'(no company)'}</b><span class="m">${esc(a.role)}${a.location?' · '+esc(a.location):''}</span>
     <div class="m">${esc([withRound&&'round '+(a.run||'-'),a.minutes!=null&&a.minutes+' min',a.has_posting&&'posting saved',
       a.has_resume&&'resume saved',a.verdict!=='unreviewed'&&'reviewed: '+a.verdict].filter(Boolean).join(' · '))}</div></div>`;
 }
 function renderSide(){
   if(q){
     const words=q.toLowerCase().split(/\s+/).filter(Boolean);
-    const hits=all.filter(a=>words.every(w=>`${a.company} ${a.role} ${a.location}`.toLowerCase().includes(w)));
+    const hits=visible(all.filter(a=>words.every(w=>`${a.company} ${a.role} ${a.location}`.toLowerCase().includes(w))));
     $('side').innerHTML=`<div class="hint" id="result-count">${hits.length} result${hits.length===1?'':'s'} in all rounds</div>`+
       hits.map(a=>itemHtml(a,true)).join('');
     return;
@@ -124,11 +158,11 @@ function renderSide(){
   $('side').innerHTML=rounds.map(r=>{
     const isOpen=open.has(r.run);
     const items=isOpen?visible(all.filter(a=>a.run===r.run)):[];
-    const hidden=isOpen&&!showSkipped?r.counts.SKIPPED:0;
+    const hidden=isOpen?all.filter(a=>a.run===r.run).length-items.length:0;
     return `<div class="round${isOpen?' open':''}" data-testid="round-${esc(r.run)}">
-      <button class="rh" data-run="${esc(r.run)}"><b>${r.started?esc(when(r.started)):esc(r.run||'(no round)')} <span class="m" style="color:var(--mut);font-weight:400">· ${r.total} listings</span></b>
+      <button class="rh" data-run="${esc(r.run)}"><b>${r.run==='manual'?'Applied by hand':r.started?esc(when(r.started)):esc(r.run||'(no round)')} <span class="m" style="color:var(--mut);font-weight:400">· ${r.total} listings · ${r.audited===r.total?'<span class="chk">✓</span>all':r.audited+'/'+r.total} audited</span></b>
       <span class="chips">${GROUPS.filter(g=>r.counts[g]).map(g=>chip(g,`${r.counts[g]} ${LABEL[g]}`)).join('')}</span></button>
-      ${isOpen?items.map(a=>itemHtml(a,false)).join('')+(hidden?`<div class="hint">${hidden} prescreen skip${hidden>1?'s':''} hidden</div>`:'')+(items.length||hidden?'':'<div class="hint">Nothing in this round</div>'):''}</div>`;
+      ${isOpen?items.map(a=>itemHtml(a,false)).join('')+(hidden?`<div class="hint">${hidden} hidden by the filters</div>`:'')+(items.length||hidden?'':'<div class="hint">Nothing in this round</div>'):''}</div>`;
   }).join('')||'<div class="hint">No rounds recorded yet</div>';
 }
 async function select(id){
@@ -140,11 +174,12 @@ async function select(id){
   const rp=cur.reapply;
   $('status').innerHTML=`${chip(cur.group,cur.status)}<span class="reason">${esc(cur.reason||'')}</span>`+
     (rp?`${chip('IN PROGRESS','reapply queued '+when(rp.ts))}<button id="cancel-reapply">Cancel reapply</button>`
-       :`<button id="reapply" data-testid="reapply" ${cur.url_key&&cur.role_key?'':'disabled title="no listing URL or role key recorded"'}>Reapply</button>`);
+       :`<button id="reapply" data-testid="reapply" ${cur.url_key&&cur.role_key?'':'disabled title="no listing URL or role key recorded"'}>Reapply</button>`)+
+    (['APPLIED','MANUAL'].includes(cur.group)?'':`<button id="mark-manual" data-testid="mark-manual" title="You applied to this listing yourself: the bot will not apply to it">I applied by hand</button>`);
   $('others').innerHTML=cur.other_attempts.length?'Other attempts at this listing: '+cur.other_attempts.map(o=>
     `<a href="#" data-goto="${esc(o.id)}">${esc(when(o.started))} ${esc(o.status)}</a>`).join(' · '):'';
   verdict=cur.verdict;$('notes').value=cur.notes||'';$('saved').textContent='';
-  setVerdictUI();renderSide();show();
+  setVerdictUI();setAuditUI();renderSide();show();
 }
 function answersHtml(a){
   if(!a)return '<div class="empty">No answers were recorded for this attempt (older runs, or it stopped before any form).</div>';
@@ -163,13 +198,18 @@ function answersHtml(a){
   if(a.outcome)h+=`<div class="pg"><h3>Outcome</h3>${chip(GROUPS.includes(a.outcome.status)?a.outcome.status:'OTHER',a.outcome.status)} ${esc(a.outcome.reason)}</div>`;
   return h||'<div class="empty">The answers file is empty.</div>';
 }
+const fetchBtn=()=>cur.posting_url||cur.listing_url||cur.apply_url?`<div><button id="fetch-posting" data-testid="fetch-posting">Fetch the posting now</button></div>`:'';
+const noPosting=()=>`<div class="empty"><div>No job posting was saved for this attempt.${fetchBtn()}
+  <div style="font-size:12px;margin-top:8px">Pages that only render in a browser: python3 ui/review.py snapshot ${esc(cur.id)} --url &lt;URL&gt; (not during a run)</div></div></div>`;
 function show(){
   document.querySelectorAll('#tabs button').forEach(b=>b.classList.toggle('on',b.dataset.t===tab));
   if(!cur)return;
+  $('downloads').innerHTML=(cur.has_posting?`<a id="download-posting" data-testid="download-posting" href="/attempts/${cur.id}/posting.html?download=1" download>⤓ job page</a>`:'')+
+    (cur.has_text?`<a id="download-text" href="/attempts/${cur.id}/posting.txt?download=1" download>⤓ description text</a>`:'')+
+    (cur.has_posting&&(cur.posting_url||cur.listing_url)?`<button id="refetch-posting" title="Fetch the posting again over HTTP and replace the saved copy">Re-fetch</button>`:'');
   const v=$('view');
-  if(tab==='desc')v.innerHTML=cur.posting_text?`<pre id="description">${esc(cur.posting_text)}</pre>`:
-    `<div class="empty">No job posting was saved for this attempt.${safeUrl(cur.listing_url)?' Save one now: python3 ui/review.py snapshot '+esc(cur.id)+' --url &lt;employer posting URL&gt;':''}</div>`;
-  else if(tab==='posting')v.innerHTML=cur.has_posting?`<iframe sandbox="allow-popups allow-popups-to-escape-sandbox" src="/attempts/${cur.id}/posting.html"></iframe>`:'<div class="empty">No job posting was saved for this attempt.</div>';
+  if(tab==='desc')v.innerHTML=cur.posting_text?`<pre id="description">${esc(cur.posting_text)}</pre>`:noPosting();
+  else if(tab==='posting')v.innerHTML=cur.has_posting?`<iframe sandbox="allow-popups allow-popups-to-escape-sandbox" src="/attempts/${cur.id}/posting.html"></iframe>`:noPosting();
   else if(tab==='resume')v.innerHTML=cur.has_resume?`<iframe src="/attempts/${cur.id}/resume.pdf"></iframe>`:
     '<div class="empty">No resume file was recorded (no upload logged with its path; older runs did not keep it).</div>';
   else if(tab==='answers')v.innerHTML=answersHtml(cur.answers);
@@ -178,9 +218,53 @@ function show(){
     <tr><th>Reason</th><td>${esc(cur.reason)}</td></tr><tr><th>Stage reached</th><td>${esc(cur.step||'-')}</td></tr>
     <tr><th>Fields fixed</th><td>${esc((cur.fields_fixed||[]).join(', ')||'-')}</td></tr>
     <tr><th>Debug folder</th><td>${esc(cur.debug_dir||'-')}</td></tr><tr><th>Resume file</th><td>${esc(cur.resume_from||'-')}</td></tr>
-    <tr><th>Answers file</th><td>${esc(cur.answers_file||'-')}</td></tr><tr><th>Attempt id</th><td>${esc(cur.id)}</td></tr></table>
+    <tr><th>Answers file</th><td>${esc(cur.answers_file||'-')}</td></tr><tr><th>Attempt id</th><td>${esc(cur.id)}</td></tr>
+    <tr><th>Posting source</th><td>${esc(cur.details_source||'-')}${cur.fetch_error?' <span class="warn">(fetch failed: '+esc(cur.fetch_error)+')</span>':''}</td></tr>
+    ${Object.entries(cur.details||{}).map(([k,x])=>`<tr><th>${esc(k)}</th><td>${esc(x)}</td></tr>`).join('')}</table>
     ${cur.detail?`<h3>Detail</h3><pre style="padding:0">${esc(cur.detail)}</pre>`:''}</div>`;
 }
+function setAuditUI(){
+  $('audited').checked=!!cur.audited;
+  $('audit-info').textContent=cur.audited?`by ${cur.audited_by||'?'} ${when(cur.audited_at)}${cur.audit_note?': '+cur.audit_note:''}`:
+    'Tick once the results were checked and are right, or the problem they showed was fixed.';
+}
+$('audited').onchange=async e=>{
+  if(!cur)return;
+  try{const j=await send('POST',`/api/attempts/${cur.id}/audit`,{audited:e.target.checked,by:'owner'});
+    Object.assign(cur,j);setAuditUI();all=await api('/api/attempts');rounds=(await api('/api/rounds')).rounds;renderSide();
+  }catch(err){e.target.checked=!e.target.checked;alert('Error: '+err.message)}
+};
+$('view').onclick=async e=>{
+  if(!cur||e.target.id!=='fetch-posting')return;
+  e.target.disabled=true;e.target.textContent='Fetching…';
+  try{await send('POST',`/api/attempts/${cur.id}/fetch-posting`,{});const id=cur.id;all=await api('/api/attempts');await select(id)}
+  catch(err){e.target.disabled=false;e.target.textContent='Fetch the posting now';alert('Could not fetch: '+err.message)}
+};
+$('downloads').onclick=async e=>{
+  if(!cur||e.target.id!=='refetch-posting')return;
+  if(!confirm('Fetch the posting again and replace the saved copy?'))return;
+  e.target.disabled=true;
+  try{await send('POST',`/api/attempts/${cur.id}/fetch-posting`,{});await select(cur.id)}
+  catch(err){e.target.disabled=false;alert('Could not fetch: '+err.message)}
+};
+const dlg=$('manual-dialog'),msg=(t,err)=>{$('m-msg').textContent=t;$('m-msg').className=err?'err':''};
+$('manual-new').onclick=()=>{['m-url','m-company','m-role','m-location','m-note'].forEach(i=>$(i).value='');msg('');dlg.showModal()};
+$('m-cancel').onclick=()=>dlg.close();
+$('m-lookup').onclick=async()=>{
+  const url=$('m-url').value.trim();if(!url)return msg('Paste the job URL first',true);
+  msg('Looking up…');
+  try{const d=await send('POST','/api/lookup',{url});
+    for(const k of ['company','role','location'])if(!$('m-'+k).value&&d[k])$('m-'+k).value=d[k];
+    msg(`Found via ${d.source}: ${d.text_chars} characters of description.`+(d.company?'':' Type the company.')+(d.role?'':' Type the role'+(d.title?` (page title: "${d.title}")`:'')+'.'));
+  }catch(err){msg('Look up failed: '+err.message+'. You can still type the details and record it.',true)}
+};
+$('m-save').onclick=async()=>{
+  const body={};for(const k of ['url','company','role','location','note'])body[k]=$('m-'+k).value.trim();
+  if(!body.url)return msg('The job URL is needed',true);
+  msg('Recording and saving the job details…');$('m-save').disabled=true;
+  try{const j=await send('POST','/api/manual',body);dlg.close();open.add('manual');cur=null;await load();await select(j.id)}
+  catch(err){msg(err.message,true)}finally{$('m-save').disabled=false}
+};
 function setVerdictUI(){
   $('verdict-success').classList.toggle('on',verdict==='success');
   $('verdict-failure').classList.toggle('on',verdict==='failure');
@@ -194,8 +278,13 @@ $('others').onclick=e=>{const a=e.target.closest('[data-goto]');if(a){e.preventD
 $('status').onclick=async e=>{
   if(!cur)return;
   try{
-    if(e.target.id==='reapply'){
-      const warn=cur.group==='APPLIED'?'This listing is recorded as APPLIED. Applying again sends a second application to the employer.\n\n':'';
+    if(e.target.id==='mark-manual'){
+      if(!confirm(`Record ${cur.company} — ${cur.role} as applied by hand?\nThe bot will not apply to it again; the job details are saved with it.`))return;
+      e.target.disabled=true;e.target.textContent='Saving…';
+      const j=await send('POST',`/api/attempts/${cur.id}/manual`,{});
+      open.add('manual');cur=null;await load();await select(j.id);return;
+    }else if(e.target.id==='reapply'){
+      const warn=['APPLIED','MANUAL'].includes(cur.group)?'This listing is recorded as APPLIED. Applying again sends a second application to the employer.\n\n':'';
       if(!confirm(warn+`Queue ${cur.company} — ${cur.role} for one more try in the next run?\n(It skips the 24-hour and already-tried checks.)`))return;
       await send('POST',`/api/attempts/${cur.id}/reapply`,{});
     }else if(e.target.id==='cancel-reapply'){
@@ -207,6 +296,7 @@ $('status').onclick=async e=>{
 let t=null;
 $('search').oninput=e=>{clearTimeout(t);t=setTimeout(()=>{q=e.target.value.trim();renderSide()},150)};
 $('show-skipped').onchange=e=>{showSkipped=e.target.checked;renderSide()};
+$('only-unaudited').onchange=e=>{onlyUnaudited=e.target.checked;renderSide()};
 $('tabs').onclick=e=>{if(e.target.dataset.t){tab=e.target.dataset.t;show()}};
 $('verdict-success').onclick=()=>{verdict=verdict==='success'?'unreviewed':'success';setVerdictUI()};
 $('verdict-failure').onclick=()=>{verdict=verdict==='failure'?'unreviewed':'failure';setVerdictUI()};

@@ -2,7 +2,7 @@
 """Offline checks for gmail_otp.extract_codes (no network)."""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from gmail_otp import extract_codes
+from gmail_otp import extract_codes, extract_links, site_of
 
 CASES = [
     ('Your verification code', 'Your verification code is 482913. It expires in 10 minutes.', ['482913']),
@@ -19,4 +19,58 @@ for subj, body, want in CASES:
     ok = got == want
     bad += not ok
     print('ok  ' if ok else 'FAIL', repr(body[:50] or subj), got, '' if ok else 'want %s' % want)
+
+# Verification links: only those on the application's own site are returned; trackers and other sites only by host.
+WD = 'danaher.wd1.myworkdayjobs.com'
+LINK_CASES = [
+    ('html href with &amp;', '<a href="https://danaher.wd1.myworkdayjobs.com/en-US/Jobs/activate?token=ab12&amp;lang=en">Verify</a>', WD,
+     ['https://danaher.wd1.myworkdayjobs.com/en-US/Jobs/activate?token=ab12&lang=en'], []),
+    ('plain text link, trailing period', 'Confirm your email: https://careers.acme.com/verify/XYZ123.', 'jobs.acme.com',
+     ['https://careers.acme.com/verify/XYZ123'], []),
+    ('workday site domain counts as the same site', 'https://wd5.myworkdaysite.com/recruiting/acme/activate/q9', WD,
+     ['https://wd5.myworkdaysite.com/recruiting/acme/activate/q9'], []),
+    ('tracking redirect refused', '<a href="https://click.sendgrid.net/ls/click?verify=1&upn=abc">Verify</a>', WD,
+     [], ['click.sendgrid.net']),
+    ('link on another site refused', 'Verify: https://evil.example.org/verify?t=1', 'jobs.acme.com', [], ['evil.example.org']),
+    ('unsubscribe and images ignored', 'https://careers.acme.com/unsubscribe?token=1 https://careers.acme.com/img/verify.png',
+     'careers.acme.com', [], []),
+    ('look-alike domain refused', 'https://acme.com.verify-login.net/activate', 'careers.acme.com', [], ['acme.com.verify-login.net']),
+]
+for name, raw, site, want, want_off in LINK_CASES:
+    got, off = extract_links(raw, site)
+    ok = got == want and off == want_off
+    bad += not ok
+    print('ok  ' if ok else 'FAIL', name, got, off, '' if ok else 'want %s %s' % (want, want_off))
+for host, want in (('jobs.bbc.co.uk', 'bbc.co.uk'), ('a.b.acme.com', 'acme.com'), ('acme.io', 'acme.io')):
+    ok = site_of(host) == want
+    bad += not ok
+    print('ok  ' if ok else 'FAIL', 'site_of', host, site_of(host))
+
+# poll(): returns at once on a hit, as soon as a NEW message arrives (even one without a code), else after the wait.
+import time
+import gmail_otp
+gmail_otp.POLL_S = 0.2
+
+
+def fake(script):
+    calls = iter(script)
+    def look():
+        msgs, res = next(calls)
+        gmail_otp.SEEN[:] = [{'id': i} for i in msgs]
+        return res
+    return look
+
+
+for name, script, wait, want_res, max_s in (
+        ('code already there: one look', [([b'1'], ['123456'])], 30, ['123456'], 0.5),
+        ('new mail without a code ends the wait', [([b'1'], []), ([b'1'], []), ([b'2', b'1'], [])], 30, [], 2),
+        ('code arrives on a later look', [([], []), ([b'3'], ['654321'])], 30, ['654321'], 2),
+        ('nothing new: gives up after the wait', [([b'1'], [])] * 100, 1, [], 2)):
+    del gmail_otp.SEEN[:]
+    t = time.time()
+    got = gmail_otp.poll(fake(script), wait)
+    took = time.time() - t
+    ok = got == want_res and took < max_s and (name[:7] != 'nothing' or took >= 0.9)
+    bad += not ok
+    print('ok  ' if ok else 'FAIL', 'poll:', name, got, '%.1fs' % took)
 sys.exit(1 if bad else 0)

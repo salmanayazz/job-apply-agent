@@ -10,6 +10,7 @@ tab is the newest one (including a tab a page opened) or the one last activated.
   new URL                                open URL in a new tab
   activate / close                       bring the target tab to the front / close it
   goto URL                               navigate the target tab and wait for it to load
+  reload                                 reload the target tab (a page that stopped responding); typed values are lost
   click  --text "Apply" | --sel CSS | --xy X Y   [--nth N] [--force]   (--force = script click, use when the tool says another element covers the target)
   href   --text "Original Job Post" | --sel CSS                  print the link destination without clicking
   type   --label "Email" | --sel CSS   --value "text"            [--clear]   (--clear --value "" empties the field)
@@ -201,6 +202,22 @@ def cmd_goto(sess, args):
         p.goto(args.url, wait_until='load', timeout=25000)
     except browser.PWTimeout:
         print('note: the page had not finished loading after 25 s')
+    print(browser.state_line(p))
+
+
+def cmd_reload(sess, args):
+    """Reload the tab: the way out of a page that stopped responding (a hung add-on, a stuck spinner)."""
+    t, p = page_of(sess, args)
+    try:
+        # A fresh load of the same URL: Firefox's own reload restores typed form values, so the page would not come
+        # back clean. A URL with a #fragment would only scroll on goto, so that one uses reload.
+        if '#' in p.url:
+            p.reload(wait_until='load', timeout=25000)
+        else:
+            p.goto(p.url, wait_until='load', timeout=25000)
+    except browser.PWTimeout:
+        print('note: the page had not finished loading after 25 s')
+    print('reloaded; anything typed on this page before is gone')
     print(browser.state_line(p))
 
 
@@ -941,6 +958,7 @@ def parser():
     sub.add_parser('activate', parents=[common]).set_defaults(fn=cmd_activate)
     sub.add_parser('close', parents=[common]).set_defaults(fn=cmd_close)
     p = sub.add_parser('goto', parents=[common]); p.add_argument('url'); p.set_defaults(fn=cmd_goto)
+    sub.add_parser('reload', parents=[common]).set_defaults(fn=cmd_reload)
     p = sub.add_parser('click', parents=[target]); p.add_argument('--xy', type=int, nargs=2)
     p.add_argument('--force', action='store_true'); p.set_defaults(fn=cmd_click)
     p = sub.add_parser('href', parents=[target]); p.set_defaults(fn=cmd_href)

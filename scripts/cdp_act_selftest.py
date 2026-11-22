@@ -83,5 +83,16 @@ try:
     T.open('<title>ALERTS</title><script>setTimeout(() => alert("hi"), 200)</script>')
     rc, out = tab.act('tabs')
     T.check('a dialog opened between commands is answered and reported', rc == 0 and 'DIALOG (opened between commands)' in out and 'ALERTS' in out, out)
+    # reload: the way out of a hung page. A served page (not set content) so the reload loads it again.
+    from selftest_lib import Server
+    srv = Server({'/form': '<title>RELOADME</title><label for=r1>Nickname</label><input id=r1>'})
+    try:
+        rt = T.open(url=srv.url('/form'))
+        rt.act('type', '--label', 'Nickname', '--value', 'abc')
+        rc, out = rt.act('reload')
+        T.check('reload reloads the page: typed value gone, state line printed',
+                rc == 0 and 'RELOADME' in out and rt.js("document.getElementById('r1').value") == '', out)
+    finally:
+        srv.stop()
 finally:
     T.finish()

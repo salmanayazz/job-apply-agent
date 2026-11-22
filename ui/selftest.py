@@ -114,6 +114,58 @@ check('posting saved with its text and URL', g['has_posting'] and 'Hello Job' in
 rf = os.path.join(tmp, 'r.pdf')
 open(rf, 'wb').write(b'%PDF-1.4 fake')
 check('attach resume', store.attach_resume(applied['id'], rf)['has_resume'])
+# audited check
+check('not audited by default', not store.get(failed)['audited'] and store.totals()['audited'] == 0)
+store.set_audit(failed, True, 'claude', 'dropdown fix verified on a mock')
+g = store.get(failed)
+check('audit sets who, when and the note', g['audited'] and g['audited_by'] == 'claude' and g['audited_at'] and
+      g['audit_note'] == 'dropdown fix verified on a mock', g)
+check('audited filter and counts', [a['id'] for a in store.attempts(audited=True)] == [failed] and len(store.attempts(audited=False)) == 3
+      and store.totals()['audited'] == 1 and next(r for r in store.rounds() if r['run'] == '2026-11-20T10-00-00Z')['audited'] == 1)
+try:
+    store.set_audit(failed, True, 'someone')
+    check('unknown auditor rejected', False)
+except store.Err:
+    check('unknown auditor rejected', True)
+store.set_audit(failed, False)
+check('clearing the audit removes who and when', not store.get(failed)['audited'] and store.get(failed)['audited_by'] is None)
+store.refresh(force=True)
+store.set_audit(failed, True, 'owner')
+store.refresh(force=True)
+check('audit persists across import', store.get(failed)['audited'])
+
+# applied by hand, from an attempt (its posting is copied: no network)
+blocked = store.attempts(q='beta')[0]['id']
+store.snapshot(blocked, html_file=mf, url='https://beta.example.com/job')
+before = store.totals()
+mm = store.mark_manual(blocked, note='did it myself')
+check('applied by hand: new attempt in the manual round, grouped MANUAL', mm['group'] == 'MANUAL' and mm['run'] == 'manual'
+      and mm['url_key'] == B and mm['has_posting'] and mm['notes'] == 'did it myself', mm)
+check('recorded as APPLIED for the dedupe', '| %s | beta|dev intern|seattle wa | APPLIED |' % B in
+      open(os.path.join(tmp, 'data', 'attempted_jobs.txt')).read() and B in open(os.path.join(tmp, 'data', 'applied_jobs.txt')).read())
+t2 = store.totals()
+check('MANUAL is not counted as a bot success', t2['counts']['MANUAL'] == 1 and t2['success_rate'] == before['success_rate'], t2)
+check('the manual round is listed', any(r['run'] == 'manual' and r['total'] == 1 for r in store.rounds()))
+try:
+    store.mark_manual(None, '')
+    check('applied by hand needs a URL', False)
+except store.Err:
+    check('applied by hand needs a URL', True)
+try:
+    store.lookup('http://127.0.0.1:1/')
+    check('lookup refuses private addresses', False)
+except store.Err as e:
+    check('lookup refuses private addresses', 'private' in str(e), e)
+# fetch a posting over HTTP (canned)
+real_resolve, real_get = store.manual._resolve, store.manual.get
+store.manual._resolve = lambda url: ('h', 443, None)
+store.manual.get = lambda url, accept='', timeout=30: (url, '<html><head><title>T</title></head><body><p>Fetched job text</p></body></html>')
+store.fetch_posting(failed, 'https://acme.example.com/jobs/1')
+g = store.get(failed)
+check('fetch-posting saves the page and its text', g['has_posting'] and 'Fetched job text' in g['posting_text']
+      and g['posting_url'] == 'https://acme.example.com/jobs/1', g.get('posting_url'))
+store.manual._resolve, store.manual.get = real_resolve, real_get
+
 for bad in ('../etc', '20261121T000000Z_' + 'z' * 12):
     try:
         store._dir(bad)
@@ -138,9 +190,10 @@ def call(method, path, body=None, ctype='application/json'):
 
 
 st, body, _ = call('GET', '/')
-check('GET / serves the page', st == 200 and b'id="search"' in body and b'reapply' in body)
+check('GET / serves the page', st == 200 and b'id="search"' in body and b'reapply' in body and b'id="audited"' in body
+      and b'id="manual-new"' in body)
 st, body, _ = call('GET', '/api/rounds')
-check('GET /api/rounds', st == 200 and len(json.loads(body)['rounds']) == 2 and json.loads(body)['totals']['total'] == 4)
+check('GET /api/rounds', st == 200 and len(json.loads(body)['rounds']) == 3 and json.loads(body)['totals']['total'] == 5)
 st, body, _ = call('GET', '/api/attempts?q=acme&run=2026-11-21T10-00-00Z')
 check('GET /api/attempts with search and round', st == 200 and len(json.loads(body)) == 1)
 st, body, _ = call('POST', '/api/attempts/' + applied['id'], {'verdict': 'success', 'notes': 'x'})
@@ -154,9 +207,26 @@ check('DELETE reapply', st == 200 and not json.loads(body)['reapply'])
 st, body, h = call('GET', '/attempts/%s/posting.html' % applied['id'])
 check('posting.html served with a CSP that blocks scripts and forms', st == 200 and "default-src 'none'" in h['Content-Security-Policy']
       and 'script-src' not in h['Content-Security-Policy'] and "form-action 'none'" in h['Content-Security-Policy'])
+st, body, h = call('GET', '/attempts/%s/posting.html?download=1' % applied['id'])
+check('posting download is an attachment named after the job', st == 200 and h['Content-Disposition'].startswith('attachment;')
+      and 'Acme - SWE Intern.html' in h['Content-Disposition'] and "default-src 'none'" in h['Content-Security-Policy'], dict(h))
+st, body, h = call('GET', '/attempts/%s/posting.txt?download=1' % applied['id'])
+check('description text download', st == 200 and b'Hello Job' in body and h['Content-Type'].startswith('text/plain'))
+st, body, _ = call('POST', '/api/attempts/%s/audit' % applied['id'], {'audited': True, 'by': 'owner'})
+check('POST audit', st == 200 and json.loads(body)['audited'] and json.loads(body)['audited_by'] == 'owner')
+st, body, _ = call('GET', '/api/attempts?audited=no')
+check('GET /api/attempts?audited=no', st == 200 and all(not a['audited'] for a in json.loads(body)) and applied['id'] not in body.decode())
+st, body, _ = call('POST', '/api/attempts/%s/audit' % applied['id'], {'audited': False})
+check('POST audit false clears it', st == 200 and not json.loads(body)['audited'])
+st, body, _ = call('POST', '/api/manual', {'url': 'https://www.example.org/job/9', 'company': 'Zeta', 'role': 'Ops Intern',
+                                          'location': 'Denver, CO'})
+check('POST /api/manual records a job applied by hand', st == 200 and json.loads(body)['group'] == 'MANUAL'
+      and json.loads(body)['role_key'] == 'zeta|ops intern|denver co', body[:300])
+st, body, _ = call('POST', '/api/lookup', {'url': 'http://192.168.1.1/'})
+check('POST /api/lookup refuses LAN addresses', st == 400 and b'private' in body)
 st, body, _ = call('GET', '/attempts/%s/resume.pdf' % applied['id'])
 check('resume.pdf served', st == 200 and body.startswith(b'%PDF'))
-st, body, _ = call('GET', '/attempts/%s/posting.html' % failed)
+st, body, _ = call('GET', '/attempts/%s/posting.html' % store.attempts(q='gamma')[0]['id'])
 check('missing posting is a 404', st == 404)
 st, body, _ = call('GET', '/attempts/..%2f..%2fetc/posting.html')
 check('path tricks are a 404', st == 404)

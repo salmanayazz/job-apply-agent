@@ -11,7 +11,7 @@ Only one application has gone through so far: Rivian/VW, Summer 2027 (2026-11-13
 1. **Aptiv (Workday), dropdown questions.** Sign-in and the first two steps worked, then the 10-minute limit ran out on the dropdown questions. Which question stalled is unknown. Workday dropdowns are not native selects (click, then click an option). Nothing submitted. Listing: https://jobright.ai/jobs/info/6ada81c4950ef68d5185866c
 2. **Ciena (Workday), blank form after sign-in.** The apply form had no fields and no iframes. Could be slow load, a missing click or a block; not known. Listing: https://jobright.ai/jobs/info/6ada5dc254bbabbab0715512
 3. **SAP (SmartRecruiters).** Failed on 2026-11-11 (iframe / "I'm interested" button). The fixes since then were never re-tested on SAP.
-4. **CAPTCHA listings (Kinaxis, Garmin, Constellation).** Decided 2026-11-18: never solved by the agent. The subagent records BLOCKED with a reason starting 'CAPTCHA', and the parent sends a `MANUAL:` Discord line with the link so the owner applies by hand.
+4. **CAPTCHA listings (Kinaxis, Garmin, Constellation).** Decided 2026-11-18: never solved by the agent. The subagent records BLOCKED with a reason starting 'CAPTCHA', and the parent sends a `MANUAL:` Discord line with the link so the owner applies by hand. Changed 2026-11-21 (owner): the subagent first waits 20 s without touching the CAPTCHA and carries on if it has cleared; only a CAPTCHA still showing is BLOCKED.
 5. **Amazon (passport.amazon.jobs).** Sign-in rejected twice. The log said the default password was used, so no `amazon.jobs` entry matched. Fix (needs the owner): add `amazon.jobs = <password>` to `job-apps/scripts/secrets/site_passwords.txt`.
 
 ## A2. From the 2026-11-19 run (fixes untested on live sites)

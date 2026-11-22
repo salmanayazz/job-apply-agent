@@ -22,6 +22,15 @@ root.getElementById('go').onclick = () => setTimeout(() => {
 }, 800);
 </script>"""
 
+# Simplify that never finishes: the button turns into "Autofilling..." and stays (the Paylocity / UKG hang).
+HUNG = """<!doctype html><title>HUNG</title><label for=fn>First name</label><input id=fn>
+<div id=host></div>
+<script>
+const root = document.getElementById('host').attachShadow({mode: 'closed'});
+root.innerHTML = '<div><button id=go>Autofill this page</button></div>';
+root.getElementById('go').onclick = () => { root.getElementById('go').textContent = 'Autofilling...'; root.getElementById('go').disabled = true; };
+</script>"""
+
 
 def simplify(T, tab, *argv):
     p = subprocess.run([sys.executable, os.path.join(HERE, 'simplify_autofill.py'), '--tab', tab.id] + list(argv),
@@ -43,6 +52,15 @@ try:
     blank = T.open('<title>NOFORM</title><p>nothing</p>')
     rc, out = simplify(T, blank, '--wait', '2')
     T.check('no panel: exit 1 with NOT FOUND', rc == 1 and 'NOT FOUND' in out, out)
+    simplify(T, blank, '--forget-hung')
+    hung = T.open(HUNG)
+    rc, out = simplify(T, hung, '--wait', '5', '--done-timeout', '4')
+    T.check('a panel stuck on "Autofilling": exit 3 with STUCK and the reload advice', rc == 3 and 'STUCK' in out and 'reload' in out, out)
+    rc, out = simplify(T, hung, '--wait', '2')
+    T.check('after a hang, Simplify stays off on that site: exit 1 SKIPPED without clicking', rc == 1 and 'SKIPPED' in out, out)
+    rc, out = simplify(T, hung, '--forget-hung')
+    rc2, out2 = simplify(T, hung, '--wait', '2', '--dry-run')
+    T.check('--forget-hung turns it back on', rc == 0 and 'SKIPPED' not in out2 and 'NOT FOUND' in out2, out + out2)
 
     dest = os.path.join(T.tmp, 'capture.html')
     tab.js("(document.body.insertAdjacentHTML('beforeend', '<style>p.cap{color:rgb(1,2,3)}</style><p class=cap onclick=\"x()\">CAPTURED TEXT</p>'), 1)")

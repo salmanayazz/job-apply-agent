@@ -8,7 +8,8 @@
 
 Folder: ~/run_logs/applications/<id>/ (env JOB_APPS_RECORDS), id = <start, compact ISO>_<12 hex of sha1(url key)>.
   meta.json     company, role, location, country, run (run log name), listing/posting/apply URLs, start and finish,
-                status, reason, step, detail, debug_dir, fields_fixed, answers_file, review verdict and notes
+                status, reason, step, detail, debug_dir, fields_fixed, answers_file, review verdict and notes, audited
+                (+ audited_by owner|claude, audited_at, audit_note); manual = applied by hand (scripts/manual.py)
   posting.html  posting.txt     from `attempt.py posting`
   resume.pdf    copy of the exact file uploaded as the resume (taken from the answers log when the outcome is recorded)
 Written by: budget.py start (creates it), attempt.py posting, record.py write (finishes it). Never raises into callers.
@@ -110,7 +111,8 @@ def new_meta(aid, **f):
     m = {'id': aid, 'run': '', 'company': '', 'role': '', 'location': '', 'country': '', 'listing_url': '', 'url_key': '',
          'role_key': '', 'posting_url': '', 'apply_url': '', 'started': '', 'finished': '', 'minutes': None, 'status': 'IN PROGRESS',
          'reason': '', 'step': '', 'detail': '', 'debug_dir': '', 'fields_fixed': [], 'attempts': None, 'answers_file': '',
-         'resume_from': '', 'verdict': 'unreviewed', 'notes': '', 'review_at': None}
+         'resume_from': '', 'verdict': 'unreviewed', 'notes': '', 'review_at': None,
+         'audited': False, 'audited_by': None, 'audited_at': None, 'audit_note': ''}
     m.update({k: v for k, v in f.items() if v is not None})
     return m
 

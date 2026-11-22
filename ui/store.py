@@ -2,7 +2,8 @@
 
 Everything (CLI, HTTP API, web page) goes through this module. The attempts themselves are written by the run
 (scripts/attempt.py: one folder per attempt in ~/run_logs/applications/); this module only reads them, plus the
-review fields (verdict, notes), manual posting captures, and reapply requests (scripts/reapply.py).
+review fields (verdict, notes, audited), manual posting captures and fetches, reapply requests (scripts/reapply.py),
+and listings the owner applied to by hand (scripts/manual.py).
 """
 import email
 import email.policy
@@ -22,9 +23,11 @@ sys.path.insert(0, SCRIPTS)
 import attempt  # noqa: E402
 import answers  # noqa: E402
 import reapply  # noqa: E402
+import manual  # noqa: E402
 
 VERDICTS = ('unreviewed', 'success', 'failure')
-GROUPS = ('APPLIED', 'FAILED', 'UNCONFIRMED', 'BLOCKED', 'SKIPPED', 'IN PROGRESS', 'OTHER')
+AUDITORS = ('owner', 'claude')
+GROUPS = ('APPLIED', 'MANUAL', 'FAILED', 'UNCONFIRMED', 'BLOCKED', 'SKIPPED', 'IN PROGRESS', 'OTHER')
 ID_RX = attempt.ID_RX
 html_to_text = attempt.html_to_text
 _imported = [0.0]
@@ -51,6 +54,8 @@ def refresh(force=False):
 
 
 def group(m):
+    if m.get('manual'):
+        return 'MANUAL'  # applied by hand by the owner (manual.py): APPLIED in the records, not the bot's success
     s = (m.get('status') or '').upper()
     if s == 'BLOCKED' and (m.get('reason') or '').lower().startswith('prescreen'):
         return 'SKIPPED'
@@ -60,16 +65,19 @@ def group(m):
 def _files(m):
     d = attempt.folder(m['id'])
     return {'has_posting': os.path.exists(os.path.join(d, 'posting.html')),
-            'has_resume': os.path.exists(os.path.join(d, 'resume.pdf'))}
+            'has_resume': os.path.exists(os.path.join(d, 'resume.pdf')),
+            'has_text': os.path.exists(os.path.join(d, 'posting.txt'))}
 
 
 SUMMARY = ('id', 'run', 'company', 'role', 'location', 'country', 'status', 'reason', 'started', 'finished', 'minutes',
-           'verdict', 'url_key')
+           'verdict', 'url_key', 'audited', 'audited_by', 'manual')
 
 
 def _summary(m, pend):
     s = {k: m.get(k) for k in SUMMARY}
     s['group'] = group(m)
+    s['audited'] = bool(m.get('audited'))
+    s['manual'] = bool(m.get('manual'))
     s['reapply'] = 'pending' if m.get('url_key') in pend else None
     s.update(_files(m))
     return s
@@ -84,7 +92,8 @@ def _when(m):
     return m.get('finished') or m.get('started') or ''
 
 
-def attempts(run=None, q=None, status=None):
+def attempts(run=None, q=None, status=None, audited=None):
+    """audited: None = all, True = only audited, False = only not audited."""
     pend = reapply.pending()
     words = (q or '').lower().split()
     out = []
@@ -92,6 +101,8 @@ def attempts(run=None, q=None, status=None):
         if run and m.get('run') != run:
             continue
         if status and group(m) != status.upper():
+            continue
+        if audited is not None and bool(m.get('audited')) != audited:
             continue
         hay = ' '.join(str(m.get(k) or '') for k in ('company', 'role', 'location')).lower()
         if any(w not in hay for w in words):
@@ -105,9 +116,14 @@ def rounds():
     by = {}
     for a in attempts():
         r = by.setdefault(a['run'] or '', {'run': a['run'] or '', 'started': attempt.run_start(a['run'] or '') or None,
-                                           'total': 0, 'counts': {g: 0 for g in GROUPS}})
+                                           'total': 0, 'audited': 0, 'counts': {g: 0 for g in GROUPS}})
         r['total'] += 1
+        r['audited'] += a['audited']
         r['counts'][a['group']] += 1
+    # the 'manual' round (applied by hand) sorts by its newest entry
+    for r in by.values():
+        if r['run'] == 'manual':
+            r['started'] = max((_when(a) for a in attempts(run='manual')), default=None)
     out = sorted(by.values(), key=lambda r: r['started'] or '', reverse=True)
     return out
 
@@ -116,8 +132,9 @@ def totals():
     c = {g: 0 for g in GROUPS}
     for a in attempts():
         c[a['group']] += 1
-    tried = c['APPLIED'] + c['FAILED'] + c['UNCONFIRMED'] + c['BLOCKED']
-    return {'counts': c, 'total': sum(c.values()), 'rounds': len(rounds()),
+    tried = c['APPLIED'] + c['FAILED'] + c['UNCONFIRMED'] + c['BLOCKED']  # the bot's tries: MANUAL is not one
+    every = attempts()
+    return {'counts': c, 'total': sum(c.values()), 'rounds': len(rounds()), 'audited': sum(a['audited'] for a in every),
             'success_rate': round(100.0 * c['APPLIED'] / tried, 1) if tried else None}
 
 
@@ -149,6 +166,11 @@ def get(aid, text=True):
     m = _load(aid)
     m.update(_files(m))
     m['group'] = group(m)
+    m['audited'] = bool(m.get('audited'))  # attempts written before the audited check have none of these
+    for k in ('audited_by', 'audited_at'):
+        m.setdefault(k, None)
+    m.setdefault('audit_note', '')
+    m['manual'] = bool(m.get('manual'))
     pend = reapply.pending()
     m['reapply'] = pend.get(m.get('url_key')) if m.get('url_key') else None
     m['other_attempts'] = [{k: o.get(k) for k in ('id', 'run', 'status', 'started')} | {'group': group(o)}
@@ -172,6 +194,69 @@ def set_review(aid, verdict=None, notes=None):
         f['notes'] = str(notes)[:20000]
     attempt.update(aid, **f)
     return get(aid, text=False)
+
+
+def set_audit(aid, audited=True, by='owner', note=None):
+    """The audited check: someone (the owner or Claude) looked at this attempt's results and they were right, or the
+    problem they showed has been dealt with. Clearing it removes who and when."""
+    _load(aid)
+    if audited:
+        if by not in AUDITORS:
+            raise Err('audited by must be one of %s' % ', '.join(AUDITORS))
+        f = {'audited': True, 'audited_by': by, 'audited_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}
+        if note is not None:
+            f['audit_note'] = str(note)[:5000]
+    else:
+        f = {'audited': False, 'audited_by': None, 'audited_at': None}
+        if note is not None:
+            f['audit_note'] = str(note)[:5000]
+    attempt.update(aid, **f)
+    return get(aid, text=False)
+
+
+def mark_manual(aid=None, url='', company='', role='', location='', note=''):
+    """The owner applied by hand: record it so no run applies again, with the job details (scripts/manual.py).
+    With aid, the listing of that attempt. Returns the new attempt."""
+    if aid:
+        _load(aid)
+    elif not (url or '').strip():
+        raise Err('give the URL of the job you applied to')
+    try:
+        m = manual.add(url, company, role, location, note, aid or '')
+    except (manual.Err, SystemExit) as e:
+        raise Err(str(e))
+    return get(m['id'], text=False)
+
+
+def lookup(url):
+    """Job details found at URL, for the applied-by-hand form (nothing is recorded)."""
+    try:
+        d = manual.fetch_details(url)
+    except manual.Err as e:
+        raise Err(str(e))
+    return {k: d.get(k) for k in ('company', 'role', 'location', 'posting_url', 'source', 'title', 'facts')} | {
+        'text_chars': len(d['text'])}
+
+
+def fetch_posting(aid, url=None):
+    """Fetch the posting over HTTP (no browser, so safe during a run) and save it on the attempt."""
+    m = _load(aid)
+    target = url or m.get('posting_url') or m.get('listing_url') or m.get('apply_url')
+    if not target:
+        raise Err('this attempt has no URL to fetch; give one')
+    try:
+        d = manual.fetch_details(target)
+    except manual.Err as e:
+        raise Err(str(e))
+    attempt.store_posting(aid, d['html'], d['posting_url'])
+    attempt.update(aid, details=d.get('facts') or m.get('details') or {}, details_source=d.get('source') or '')
+    return get(aid, text=False)
+
+
+def download_name(aid, ext):
+    m = _load(aid)
+    base = re.sub(r'[^A-Za-z0-9 ._-]+', '', '%s - %s' % (m.get('company') or 'job', m.get('role') or aid)).strip()[:120]
+    return (base or aid) + ext
 
 
 def request_reapply(aid, note=''):

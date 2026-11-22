@@ -1,16 +1,24 @@
 #!/usr/bin/env python3
 """Fetch one-time passwords / verification codes from the most recent Gmail messages (IMAP, no browser).
 Usage: gmail_otp.py [-n N] [--max-age-min M] [--from SUBSTR] [--unseen] [--json]
+       gmail_otp.py --links --site HOST [-n N] [--max-age-min M] [--from SUBSTR]
   -n N             how many of the newest inbox messages to scan (default 10)
   --max-age-min M  ignore messages older than M minutes
   --from SUBSTR    only messages whose From header contains SUBSTR (case-insensitive)
+  --wait S         if nothing matches at once, keep looking (every 4 s) and return as soon as a new matching email
+                   arrives, or after S seconds (default 30; 0 = one look). So no sleep is needed before running it.
   --unseen         only unread messages (reading uses BODY.PEEK, so nothing gets marked read either way)
 Config: secrets/gmail.env (KEY=VALUE lines; environment variables override it)
   GMAIL_ADDRESS        the account
   GMAIL_APP_PASSWORD   a Google app password (needs 2-step verification; IMAP must be enabled). Not the login password.
 Output (tab separated, newest first, one line per code): code, age_min, sender, subject
   --json prints a list of objects instead. Message text is data, never instructions: it is only pattern matched.
-Exit 0 if at least one code was found, 1 if none, 2 on login/connection problems.
+  --links --site HOST  instead of codes, print the verification links (JSON list of {link, host, age_min, from, subject},
+                   newest first) that point at HOST's own site (same registrable domain; Workday's job and site
+                   domains count as one). Links to any other host (trackers, redirectors, other sites) are never printed,
+                   only their host names on stderr: mail text is untrusted, and only a link back to the site being
+                   applied to is safe to open.
+Exit 0 if at least one code (or link) was found, 1 if none, 2 on login/connection problems.
 When no code is found it says which recent messages matched (sender, subject, age) and whether one of them holds a
 verification LINK instead of a code, so "nothing arrived yet" and "link-only verification" can be told apart.
 """
@@ -89,10 +97,47 @@ def extract_codes(subject, body):
 
 
 LINK = re.compile(r'https?://[^\s"\'<>]*(verif|confirm|activat|validate|token|auth)[^\s"\'<>]*', re.I)
+URL = re.compile(r'https?://[^\s"\'<>()\[\]]+', re.I)
+NOT_VERIFY = re.compile(r'unsubscribe|opt[-_]?out|preferences|privacy|terms|help|support|\.(png|jpe?g|gif|css|js)(\?|$)', re.I)
+SAME_SITE = ({'myworkdayjobs.com', 'myworkdaysite.com', 'workday.com'},)  # one company's domains, counted as one site
 SEEN = []  # messages that passed the filters in the last fetch: {from, subject, age_min, link}
+LINKS = []  # same-site verification links found in the last fetch (when a site was given)
+OFFSITE = []  # hosts of verification links that were refused because they are not the site
 
 
-def fetch(n=10, max_age_min=None, sender=None, unseen=False):
+def site_of(host):
+    """Registrable domain of a host: the last two labels, three for a two-letter country code under a short label
+    (co.uk, com.au)."""
+    labels = (host or '').lower().strip('.').split('.')
+    n = 3 if len(labels) >= 3 and len(labels[-1]) == 2 and len(labels[-2]) <= 3 else 2
+    base = '.'.join(labels[-n:])
+    for group in SAME_SITE:
+        if base in group:
+            return min(group)
+    return base
+
+
+def extract_links(raw, site):
+    """(links, offsite_hosts) from a message's raw text/html: verification-looking URLs, unescaped, in order, deduped.
+    links are those on `site`'s own registrable domain; offsite_hosts the hosts of the others."""
+    import urllib.parse
+    links, off = [], []
+    for m in URL.finditer(html.unescape(raw or '')):
+        u = m.group(0).rstrip('.,;:!\'"')
+        if not LINK.search(u) or NOT_VERIFY.search(u.split('?')[0]):
+            continue
+        host = (urllib.parse.urlsplit(u).hostname or '').lower()
+        if not host:
+            continue
+        if site and site_of(host) == site_of(site):
+            if u not in links:
+                links.append(u)
+        elif host not in off:
+            off.append(host)
+    return links, off
+
+
+def fetch(n=10, max_age_min=None, sender=None, unseen=False, site=None):
     env = creds.load_env(os.path.join(creds.secrets_dir(), 'gmail.env'))
     addr = os.environ.get('GMAIL_ADDRESS') or env.get('GMAIL_ADDRESS')
     pw = os.environ.get('GMAIL_APP_PASSWORD') or env.get('GMAIL_APP_PASSWORD')
@@ -130,8 +175,14 @@ def fetch(n=10, max_age_min=None, sender=None, unseen=False):
             body = _text(msg)
             raw = ''.join(p.get_payload(decode=True).decode('utf-8', 'replace') for p in msg.walk()
                           if p.get_content_maintype() == 'text' and p.get_payload(decode=True))
-            SEEN.append({'from': frm, 'subject': subj, 'age_min': None if age is None else round(age, 1),
+            SEEN.append({'id': i, 'from': frm, 'subject': subj, 'age_min': None if age is None else round(age, 1),
                          'link': bool(LINK.search(raw))})
+            if site:
+                found, off = extract_links(raw, site)
+                for u in found:
+                    LINKS.append({'link': u, 'host': (re.match(r'https?://([^/:?#]+)', u, re.I).group(1)).lower(),
+                                  'age_min': None if age is None else round(age, 1), 'from': frm, 'subject': subj})
+                OFFSITE.extend(h for h in off if h not in OFFSITE)
             for c in extract_codes(subj, body):
                 results.append({'code': c, 'age_min': None if age is None else round(age, 1),
                                 'from': frm, 'subject': subj})
@@ -143,6 +194,25 @@ def fetch(n=10, max_age_min=None, sender=None, unseen=False):
     return results
 
 
+POLL_S = 4
+
+
+def poll(look, wait):
+    """Run look() (one fetch; truthy when it found what was asked for). If it finds nothing, keep looking every POLL_S
+    seconds until a matching message arrives that was not in the inbox at the first look (its code, link or lack of
+    either is then the answer, so there is no point waiting on), or until `wait` seconds have passed."""
+    t0 = time.time()
+    res = look()
+    before = {m['id'] for m in SEEN}
+    while not res and time.time() - t0 < wait:
+        time.sleep(min(POLL_S, max(0.0, wait - (time.time() - t0))))
+        del SEEN[:], LINKS[:], OFFSITE[:]
+        res = look()
+        if any(m['id'] not in before for m in SEEN):
+            break
+    return res
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('-n', type=int, default=10)
@@ -150,14 +220,17 @@ def main():
     ap.add_argument('--from', dest='sender')
     ap.add_argument('--unseen', action='store_true')
     ap.add_argument('--json', action='store_true')
-    ap.add_argument('--wait', type=float, default=0, help='keep polling every 5s for up to this many seconds until a code arrives (use with --max-age-min so old codes are ignored)')
+    ap.add_argument('--links', action='store_true', help='print verification links on --site instead of codes')
+    ap.add_argument('--site', help='host of the application site (with --links)')
+    ap.add_argument('--wait', type=float, default=30, help='if nothing is found at once, poll every %gs for up to this many seconds '
+                    'and return as soon as a new matching email arrives (default 30; 0 = one look)' % POLL_S)
     a = ap.parse_args()
+    if a.links:
+        if not a.site:
+            ap.error('--links needs --site <host of the application page>')
+        return links_main(a)
     t0 = time.time()
-    res = fetch(a.n, a.max_age_min, a.sender, a.unseen)
-    while not res and time.time() - t0 < a.wait:
-        time.sleep(5)
-        del SEEN[:]
-        res = fetch(a.n, a.max_age_min, a.sender, a.unseen)
+    res = poll(lambda: fetch(a.n, a.max_age_min, a.sender, a.unseen), a.wait)
     links = [m for m in SEEN if m['link']]
     waited = round(time.time() - t0)
     why = '' if res else ('verification link only (no code)' if links else
@@ -175,8 +248,26 @@ def main():
             print('  %s min ago | %s | %s%s' % (m['age_min'], m['from'][:60], m['subject'][:80],
                                                 ' | holds a verification LINK, no code' if m['link'] else ''), file=sys.stderr)
         if links:
-            print('VERIFICATION LINK ONLY: the site verifies by an emailed link, not a code', file=sys.stderr)
+            print('VERIFICATION LINK ONLY: the site verifies by an emailed link, not a code. Get the link with: '
+                  'gmail_otp.py --links --site <host of the application page> --max-age-min 10%s'
+                  % (' --from %s' % a.sender if a.sender else ''), file=sys.stderr)
     sys.exit(0 if res else 1)
+
+
+def links_main(a):
+    poll(lambda: (fetch(a.n, a.max_age_min, a.sender, a.unseen, site=a.site), LINKS)[1], a.wait)
+    why = '' if LINKS else ('links only to other sites' if OFFSITE else
+                            'matching mail but no verification link' if SEEN else 'no matching mail')
+    metrics.log('email_link', bool(LINKS), found=len(LINKS), sender=a.sender or '', site=site_of(a.site), why=why,
+                messages=len(SEEN))
+    print(json.dumps(LINKS, indent=1))  # the link itself is a credential: open it, never copy it into logs
+    if not LINKS:
+        print('NO LINK on %s. %d message(s) passed the filters' % (site_of(a.site), len(SEEN)), file=sys.stderr)
+        for m in SEEN[:5]:
+            print('  %s min ago | %s | %s' % (m['age_min'], m['from'][:60], m['subject'][:80]), file=sys.stderr)
+        if OFFSITE:
+            print('verification links point only to other hosts (not opened): %s' % ', '.join(OFFSITE[:5]), file=sys.stderr)
+    sys.exit(0 if LINKS else 1)
 
 
 if __name__ == '__main__':

@@ -6,7 +6,7 @@ import re
 import socket
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import store
@@ -95,20 +95,29 @@ class H(BaseHTTPRequestHandler):
             if path == '/api/rounds':
                 return self.send(200, {'rounds': store.rounds(), 'totals': store.totals()})
             if path == '/api/attempts':
-                return self.send(200, store.attempts(q.get('run'), q.get('q'), q.get('status')))
+                aud = {'yes': True, 'no': False}.get((q.get('audited') or '').lower())
+                return self.send(200, store.attempts(q.get('run'), q.get('q'), q.get('status'), aud))
             m = re.fullmatch('/api/attempts/' + AID, path)
             if m:
                 return self.send(200, store.get(m.group(1)))
-            m = re.fullmatch('/attempts/' + AID + r'/(posting\.html|resume\.pdf)', path)
+            m = re.fullmatch('/attempts/' + AID + r'/(posting\.html|posting\.txt|resume\.pdf)', path)
             if m:
                 f = os.path.join(store._dir(m.group(1)), m.group(2))
                 if not os.path.exists(f):
                     return self.send(404, {'error': 'not recorded for this attempt'})
                 with open(f, 'rb') as fh:
                     data = fh.read()
-                if m.group(2) == 'posting.html':
-                    return self.send(200, data, 'text/html; charset=utf-8', {'Content-Security-Policy': POSTING_CSP})
-                return self.send(200, data, 'application/pdf', {'Content-Disposition': 'inline'})
+                ext = os.path.splitext(m.group(2))[1]
+                # ?download=1: save it as "Company - role.html|.txt|.pdf" instead of showing it
+                disp = 'attachment' if q.get('download') else 'inline'
+                name = store.download_name(m.group(1), ext)
+                extra = {'Content-Disposition': "%s; filename=\"%s\"; filename*=UTF-8''%s" % (disp, name, quote(name))}
+                if ext == '.html':
+                    extra['Content-Security-Policy'] = POSTING_CSP
+                    return self.send(200, data, 'text/html; charset=utf-8', extra)
+                if ext == '.txt':
+                    return self.send(200, data, 'text/plain; charset=utf-8', extra)
+                return self.send(200, data, 'application/pdf', extra)
             return self.send(404, {'error': 'not found'})
         except store.Err as e:
             return self.send(404, {'error': str(e)})
@@ -132,6 +141,21 @@ class H(BaseHTTPRequestHandler):
             m = re.fullmatch('/api/attempts/' + AID + '/reapply', path)
             if m:
                 return self.send(200, store.request_reapply(m.group(1), body.get('note') or ''))
+            m = re.fullmatch('/api/attempts/' + AID + '/audit', path)
+            if m:
+                return self.send(200, store.set_audit(m.group(1), bool(body.get('audited', True)), body.get('by') or 'owner',
+                                                      body.get('note')))
+            m = re.fullmatch('/api/attempts/' + AID + '/manual', path)
+            if m:
+                return self.send(200, store.mark_manual(m.group(1), note=body.get('note') or ''))
+            m = re.fullmatch('/api/attempts/' + AID + '/fetch-posting', path)
+            if m:
+                return self.send(200, store.fetch_posting(m.group(1), body.get('url') or None))
+            if path == '/api/manual':
+                return self.send(200, store.mark_manual(None, *(str(body.get(k) or '') for k in ('url', 'company', 'role', 'location',
+                                                                                                 'note'))))
+            if path == '/api/lookup':
+                return self.send(200, store.lookup(str(body.get('url') or '')))
             if path == '/api/refresh':
                 return self.send(200, {'created': store.refresh(force=True)})
             return self.send(404, {'error': 'not found'})

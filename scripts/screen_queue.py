@@ -24,6 +24,8 @@ Skip rules (only things the parent or subagent would block anyway):
 Rows from other sources (Simplify, direct ATS links) are passed through as UNSCREENED.
 Pending reapply requests (reapply.py, the review UI's Reapply button) are read in as the first queue rows (source
 'reapply', idx 0) even when queue.tsv lacks them; they are never screened, and records older than the request are ignored.
+A row whose role key is recorded as APPLIED (by a run, or by hand with manual.py) is treated as done even under another
+URL key, so the same job reached through another link is not applied to twice.
 Queue format (tab separated): idx country company title location url posted source url_key role_key
 """
 import argparse
@@ -108,6 +110,26 @@ def records():
         by_url[url_key(p[1])] = p
         rows.append((p[0], norm(p[2].split('|')[0])))
     return by_url, rows
+
+
+def applied_roles():
+    """Role keys recorded as APPLIED, by a run or by hand (manual.py): the same job reached through another URL (the
+    employer's page instead of the Jobright listing) is not applied to twice. A reapply row is exempt (owner's choice)."""
+    out = set()
+    for name, col, need in (('attempted_jobs.txt', 2, 'APPLIED'), ('applied_jobs.txt', 5, None)):
+        try:
+            lines = open(os.path.join(DATA, name), encoding='utf-8', errors='ignore').read().splitlines()
+        except FileNotFoundError:
+            continue
+        for line in lines:
+            p = [x.strip() for x in line.split(' | ')]
+            if len(p) > col and p[col] and (need is None or (len(p) > 3 and p[3] == need)):
+                out.add(p[col])
+    return out
+
+
+def done_already(row, by_url, roles):
+    return row['uk'] in by_url or (row['source'] != 'reapply' and bool(row['rk']) and row['rk'] in roles)
 
 
 def read_queue(path):
@@ -206,9 +228,10 @@ def cmd_screen(a):
     if not grad:
         print('WARNING: no "Expected graduation (default)" line in %s; GRAD_DATE check is off' % portfolio.PROFILE)
     by_url, _ = records()
+    roles = applied_roles()
     skipped = []
     for row in read_queue(a.queue):
-        if row['uk'] in by_url:
+        if done_already(row, by_url, roles):
             continue
         if row['source'] == 'reapply':  # the owner chose to retry it: never screened out
             print('OK\t%d\t%s\t%s\t%s' % (row['idx'], row['company'][:30], row['title'][:60], 'reapply requested by the owner'))
@@ -239,10 +262,11 @@ def cmd_screen(a):
 def remaining(a):
     since = a.since or (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=12)).strftime('%Y-%m-%dT%H:%M:%SZ')
     by_url, rows = records()
+    roles = applied_roles()
     done_co = {co for ts, co in rows if ts >= since}
     out, cap = [], []
     for row in read_queue(a.queue):
-        if row['uk'] in by_url:
+        if done_already(row, by_url, roles):
             continue
         co = norm(row['company'])
         if any(same_company(co, d) for d in done_co):

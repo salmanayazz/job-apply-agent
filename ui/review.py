@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """CLI for the review UI. Prints JSON only; errors are {"error": ...} with exit code 1. See ui/README.md.
-Commands: rounds, list, get, set, reapply, cancel-reapply, snapshot, attach-resume, import, serve."""
+Commands: rounds, list, get, set, audit, reapply, cancel-reapply, applied-by-hand, fetch-posting, snapshot,
+attach-resume, import, serve."""
 import argparse
 import json
 import os
@@ -23,9 +24,19 @@ def main():
     p.add_argument('--run', help='one round (run log name, e.g. 2026-11-21T05-35-41Z)')
     p.add_argument('--q', help='search company, role and location across all rounds')
     p.add_argument('--status', choices=[g.replace(' ', '_') for g in store.GROUPS])
+    p.add_argument('--audited', choices=('yes', 'no'), help='only attempts that are (yes) or are not (no) audited')
     p = sub.add_parser('get'); p.add_argument('id'); p.add_argument('--no-text', action='store_true')
     p = sub.add_parser('set'); p.add_argument('id'); p.add_argument('--verdict', choices=store.VERDICTS)
     p.add_argument('--notes')
+    p = sub.add_parser('audit', help='set the audited check: the results were looked at and are right, or the problem was dealt with')
+    p.add_argument('id'); p.add_argument('--by', choices=store.AUDITORS, default='claude')
+    p.add_argument('--note', help='what was checked, or what was fixed'); p.add_argument('--clear', action='store_true')
+    p = sub.add_parser('applied-by-hand', help='the owner applied by hand: record it so no run applies again, with the job details')
+    p.add_argument('id', nargs='?', help='an attempt of that listing (else give --url)'); p.add_argument('--url', default='')
+    p.add_argument('--company', default=''); p.add_argument('--role', default=''); p.add_argument('--location', default='')
+    p.add_argument('--note', default='')
+    p = sub.add_parser('fetch-posting', help='fetch the job posting over HTTP (no browser; safe during a run)')
+    p.add_argument('id'); p.add_argument('--url')
     p = sub.add_parser('reapply', help='queue the listing for one more try in the next run'); p.add_argument('id')
     p.add_argument('--note', default='')
     p = sub.add_parser('cancel-reapply'); p.add_argument('id')
@@ -45,13 +56,20 @@ def main():
             r = store.rounds()
             out({'rounds': r[:a.last] if a.last else r, 'totals': store.totals()})
         elif a.cmd == 'list':
-            out(store.attempts(a.run, a.q, a.status.replace('_', ' ') if a.status else None))
+            out(store.attempts(a.run, a.q, a.status.replace('_', ' ') if a.status else None,
+                               {'yes': True, 'no': False}.get(a.audited)))
         elif a.cmd == 'get':
             out(store.get(a.id, text=not a.no_text))
         elif a.cmd == 'set':
             if a.verdict is None and a.notes is None:
                 raise store.Err('give --verdict and/or --notes')
             out(store.set_review(a.id, a.verdict, a.notes))
+        elif a.cmd == 'audit':
+            out(store.set_audit(a.id, not a.clear, a.by, a.note))
+        elif a.cmd == 'applied-by-hand':
+            out(store.mark_manual(a.id, a.url, a.company, a.role, a.location, a.note))
+        elif a.cmd == 'fetch-posting':
+            out(store.fetch_posting(a.id, a.url))
         elif a.cmd == 'reapply':
             out(store.request_reapply(a.id, a.note))
         elif a.cmd == 'cancel-reapply':
