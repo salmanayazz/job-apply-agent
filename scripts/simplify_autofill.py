@@ -28,6 +28,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import browser  # noqa: E402
+import smooth_scroll  # noqa: E402
 import metrics  # noqa: E402
 
 # The action button reads "Autofill this page" / "Autofill application"; a bare "Autofill" is the panel's tab, never clicked.
@@ -62,7 +63,7 @@ def candidates(page):
 def click_el(el, js_click):
     if not js_click:
         try:
-            el.scroll_into_view_if_needed(timeout=3000)
+            smooth_scroll.bring_into_view(el)
             el.click(timeout=5000)
             return 'mouse click'
         except browser.PWError as e:

@@ -28,7 +28,7 @@ Only one application has gone through so far: Rivian/VW, Summer 2027 (2026-11-13
 ## A4. Browser moved to a patched Firefox (invisible_playwright; 2026-11-21 UTC; mock-tested only)
 
 - The agent browser is now the patched Firefox of invisible_playwright (owner decision), launched and held by the `scripts/browser.py` daemon with the profile `~/firefox-agent`; Chrome on 9222 is no longer used. Same commands and output. All mock selftests pass (browser 11, cdp_act 24, widgets 59, workday 10, simplify 6, creds 33, record 17, ui). Not yet seen on a live ATS run.
-- **Owner, once over VNC:** accept Simplify's privacy prompt and sign in to Simplify, sign in to Discord, and sign in again to any site whose session mattered (the Chrome profile's cookies were not carried over).
+- **Owner, once over VNC:** accept Simplify's privacy prompt and sign in to Simplify, sign in to Discord (in the separate Chrome: `python3 scripts/chrome_cdp.py login`, profile `~/chrome-agent`, not the Firefox profile), and sign in again to any site whose session mattered (the Chrome profile's cookies were not carried over).
 - **Owner decision needed:** every launch sends an anonymous launch-counter request to GitHub (the package does not let it be turned off) and looks up the machine's public IP for its geo settings; the fingerprint reports Windows Firefox 159.
 - The package implements Playwright's protocol itself and has gaps (UI_EDGE_CASES.md, Agent browser section); a Playwright call not used before may fail with a message naming the missing method.
 - **First run on Firefox (2026-11-21 05:05Z):** Teradata (Database Systems) and Meta FAILED and TikTok was BLOCKED because Jobright's Apply opened its own sign-up / Google sign-in: the new profile is not signed in to Jobright. Sign in to Jobright over VNC. Tenstorrent FAILED on the Greenhouse City autocomplete. The three FAILED were re-queued (backup `attempted_jobs.txt.bak-20261121T053348Z`).
@@ -152,3 +152,5 @@ The job is PAUSED again.
 - Ralliant Oracle radio: `check` now verifies state, falls back (mouse, label, element.click(), set + events), handles hidden inputs with visible labels, and takes `--near "question text"` to choose among several Yes/No groups (mock-tested, widgets_selftest 11 pass; live Oracle untested).
 - Two Sigma no Next button: new NO NEXT / CONTINUE BUTTON rule (wait, compare page, look under other names/iframes, fill missing required fields).
 - New VERIFY BEFORE YOU FAIL rule: no FAILED for 'would not fill' without a screenshot showing the field empty or wrong.
+
+- **Old BLOCKED records are not split (2026-11-22).** INELIGIBLE was added (posting rules the applicant out; BLOCKED now means missing info; CAPTCHA and no-email-code are FAILED). Records written before this still say BLOCKED for eligibility, CAPTCHA and email-code cases, so the UI counts them as blocked. Owner decision: leave them, or migrate by reason text.

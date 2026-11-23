@@ -15,6 +15,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import browser  # noqa: E402
+import smooth_scroll  # noqa: E402
 
 SERIALIZE = r"""() => {
   const doc = document.documentElement.cloneNode(true);
@@ -60,9 +61,9 @@ def run(sess, argv):
             pass
         time.sleep(2)
     try:  # scroll to trigger lazy content, then back
-        page.evaluate('() => window.scrollTo(0, document.body.scrollHeight)')
+        smooth_scroll.scroll_page(page, 'bottom', max_steps=15)
         time.sleep(1)
-        page.evaluate('() => window.scrollTo(0, 0)')
+        smooth_scroll.scroll_page(page, 'top', max_steps=15)
     except browser.PWError:
         pass
     html = page.evaluate(SERIALIZE)

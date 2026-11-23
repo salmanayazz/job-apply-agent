@@ -42,6 +42,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import browser  # noqa: E402  (the browser daemon; see browser.py)
 import creds  # noqa: E402  per-site passwords; see creds.py
+import smooth_scroll  # noqa: E402  wheel scrolling instead of jumps; see smooth_scroll.py
 import metrics  # noqa: E402  success/failure event log; see metrics.py
 import answers  # noqa: E402  what was answered, for review after the fact; see answers.py
 from browser import short  # noqa: E402
@@ -115,7 +116,7 @@ def resolve(page, args):
 
 
 # The Workday click_filter (and similar) is a transparent overlay that IS the clickable part of the control.
-OVERLAY_JS = """(g) => { g.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
+OVERLAY_JS = """(g) => {
   const r = g.getBoundingClientRect(); const t = (g.getRootNode().elementFromPoint ? g.getRootNode() : document).elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
   if (!t || t === g || g.contains(t) || t.contains(g)) return false;
   const n = s => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
@@ -127,7 +128,6 @@ OVERLAY_JS = """(g) => { g.scrollIntoView({block: 'center', inline: 'center', be
 # its descendants, a shadow host it lives in, or the label that belongs to it). invisible_playwright's click does not
 # check this, so without it a click on a covered element lands on whatever covers it.
 COVER_JS = r"""e => {
-  e.scrollIntoView({block: 'center', inline: 'center'});
   const r = e.getBoundingClientRect();
   if (!r.width || !r.height) return null;
   const x = r.left + r.width / 2, y = r.top + r.height / 2;
@@ -146,6 +146,7 @@ COVER_JS = r"""e => {
 
 def real_click(t):
     """Click t.geo with real input. Returns a note. Raises RuntimeError naming the covering element if it is covered."""
+    smooth_scroll.bring_into_view(t.geo)
     if t.geo.evaluate(OVERLAY_JS):
         t.geo.click(force=True, timeout=CLICK_MS)
         return 'note: a click overlay (for example Workday click_filter) sits on this control; that is normal and the click goes to it'
@@ -467,10 +468,8 @@ def cmd_key(sess, args):
 
 def cmd_scroll(sess, args):
     t, p = page_of(sess, args)
-    if args.amount == 'top':
-        p.evaluate('() => window.scrollTo(0, 0)')
-    elif args.amount == 'bottom':
-        p.evaluate('() => window.scrollTo(0, document.documentElement.scrollHeight)')
+    if args.amount in ('top', 'bottom'):
+        smooth_scroll.scroll_page(p, args.amount)
     else:
         w, h = p.evaluate('() => [innerWidth, innerHeight]')
         p.mouse.move(w / 2, h / 2)
@@ -821,6 +820,7 @@ def cmd_dropdown(sess, args):
             opt.evaluate("o => { window.__cdpList = o.closest('[role=listbox],[role=menu],[role=tree],[data-automation-id=activeListContainer],ul') || o.parentElement; }")
         except browser.PWError:
             pass
+        smooth_scroll.bring_into_view(opt)
         try:
             opt.click(timeout=CLICK_MS)
         except browser.PWError:
@@ -838,6 +838,7 @@ def cmd_dropdown(sess, args):
             if stexts and set(stexts) != set(texts):
                 print('that option opened a sub-list: %s' % stexts)
                 if sub:
+                    smooth_scroll.bring_into_view(sub)
                     try:
                         sub.click(timeout=CLICK_MS)
                     except browser.PWError:

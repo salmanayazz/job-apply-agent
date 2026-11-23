@@ -27,9 +27,16 @@ SHOWN = """<!doctype html><title>SHOWN</title><body>
 <iframe src="/recaptcha/api2/bframe" style="width:400px;height:580px"></iframe>
 </body>"""
 
+# A visible checkbox widget (ticked or not, cdp_dom cannot tell): reported SHOWN; the rule then waits and tries Next/Submit.
+WIDGET = """<!doctype html><title>WIDGET</title><body>
+<iframe src="/hcaptcha/checkbox" style="width:303px;height:78px"></iframe>
+<button>Submit</button>
+</body>"""
+
 T = Harness()
 srv = Server({'/parked': PARKED, '/shown': SHOWN, '/hcaptcha/challenge': CHALLENGE, '/hcaptcha/challenge2': CHALLENGE,
-              '/hcaptcha/checkbox-invisible': BADGE, '/recaptcha/api2/bframe': CHALLENGE})
+              '/hcaptcha/checkbox-invisible': BADGE, '/recaptcha/api2/bframe': CHALLENGE,
+              '/widget': WIDGET, '/hcaptcha/checkbox': BADGE})
 try:
     import answers
     answers.set_current('https://example.test/listing', 'Selftest - CAPTCHA')
@@ -52,6 +59,11 @@ try:
     T.check('shown: screenshot saved', 'screenshot saved:' in out2, out2)
     shots = glob.glob(os.path.join(T.env['JOB_APPS_RECORDS'], '*', 'captcha_*.png'))
     T.check('shown: screenshot in the attempt folder', len(shots) == 1, shots)
+
+    t3 = T.open(url=srv.url('/widget'), wait=2.5)
+    out3 = t3.dom()
+    T.check('widget: visible checkbox is SHOWN', 'SHOWN: hCaptcha' in out3, out3)
+    T.check('widget: page Submit still listed', 'Submit |' in out3, out3)
 finally:
     srv.stop()
     T.finish()

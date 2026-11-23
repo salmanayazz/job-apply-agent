@@ -7,7 +7,7 @@ launched it, so nothing can attach to a running Firefox from outside. One long-l
 instance ("the daemon", `browser.py serve`) therefore launches Firefox on the agent's VNC display with the
 persistent profile (PROFILE: sign-ins, cookies, the Simplify add-on), keeps it, answers dialogs as they appear,
 and runs one command at a time for the command scripts (cdp_act.py, cdp_dom.py, simplify_autofill.py,
-page_capture.py, discord_parse.py --browser). The first command starts it; it runs until `browser.py stop`.
+page_capture.py). The first command starts it; it runs until `browser.py stop`.
 If Firefox dies or its window is closed, the next command starts it again (tabs from before are gone, the
 profile and its sign-ins stay).
 
@@ -22,7 +22,7 @@ what a command acts on when no --tab is given.
 
 Environment: JOB_APPS_BROWSER (instance name, default agent), JOB_APPS_PROFILE (default ~/firefox-agent),
 JOB_APPS_DISPLAY (default :2), JOB_APPS_SCREEN (default 1280x800, the VNC desktop), JOB_APPS_HEADLESS=1 (no
-window at all; the selftests), JOB_APPS_HUMANIZE (seconds a pointer movement may take, default 0.6; 0 = jump).
+window at all; the selftests), JOB_APPS_HUMANIZE (seconds a pointer movement may take, default 1.5; 0 = jump).
 
 Setup (once): see AGENTS.md (uv venv job-apps/.venv + invisible-playwright), then `browser.py setup`, which
 downloads the Firefox engine and puts the Simplify add-on into the profile. Plain `python3 script.py` works:
@@ -81,12 +81,12 @@ NAME = os.environ.get('JOB_APPS_BROWSER', 'agent')
 PROFILE = os.path.expanduser(os.environ.get('JOB_APPS_PROFILE', '~/firefox-agent'))
 DISPLAY = os.environ.get('JOB_APPS_DISPLAY', ':2')
 HEADLESS = os.environ.get('JOB_APPS_HEADLESS') == '1'
-HUMANIZE = float(os.environ.get('JOB_APPS_HUMANIZE', '0.6'))
+HUMANIZE = float(os.environ.get('JOB_APPS_HUMANIZE', '1.5'))  # seconds a pointer move may take; a tighter cap makes it coarser
 SCREEN = tuple(int(x) for x in os.environ.get('JOB_APPS_SCREEN', '1280x800').lower().split('x'))
 RUN_DIR = os.path.expanduser('~/.cache/job-apps')
 # Modules the daemon reloads when their file changes (browser.py itself needs `browser.py restart`).
 RELOADABLE = ('cdp_act', 'cdp_dom', 'simplify_autofill', 'page_capture', 'discord_parse', 'selftest_lib',
-              'creds', 'metrics', 'answers')
+              'creds', 'metrics', 'answers', 'smooth_scroll')
 SOURCES = tuple(m + '.py' for m in RELOADABLE) + ('find.js', 'dom.js')
 # Add-ons the profile needs (addons.mozilla.org slug). Firefox keeps them updated itself once installed.
 ADDONS = ('simplify-jobs',)

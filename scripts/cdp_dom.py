@@ -200,7 +200,7 @@ def run(sess, argv):
         print('CAPTCHA:')
         for c in shown:
             b = c['box']
-            print('  SHOWN: %s, %dx%d at %d,%d [%s] - on screen now: follow the CAPTCHA rule' % (
+            print('  SHOWN: %s, %dx%d at %d,%d [%s] - on screen now (it may already be passed, e.g. a ticked box): follow the CAPTCHA rule' % (
                 c['vendor'], b['width'], b['height'], b['x'], b['y'], c['host']))
         for c in inspect.captchas:
             if c['state'] == 'unknown':

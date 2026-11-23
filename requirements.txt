@@ -1,3 +1,4 @@
 # browser scripts (scripts/browser.py); installed into job-apps/.venv, see AGENTS.md
 invisible-playwright==0.57.1
 greenlet==3.5.6
+websocket-client==1.9.2

@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
 """List recent intern / new-grad SWE jobs posted in Discord channels (read through a bot token, no browser).
 Usage: discord_parse.py [MAX_HOURS]            read through the bot API (default)
-       discord_parse.py --browser [MAX_HOURS]  read what is already rendered in the logged-in Discord tab(s) of the
-                                               agent browser (browser.py; log in to Discord there once by hand over VNC). It reuses an open Discord tab (and puts it back on the channel it was on) or opens a new tab in the current window,
-                                               finds every intern-swe / entry-swe channel (US and CA) in the sidebar,
-                                               reads each, scrolling up until MAX_HOURS, then closes the tab it opened (or restores
-                                               the one it reused) and switches back to the previous tab. Discord only loads history in a visible tab, so
-                                               the Discord tab is brought to the front for about a minute: run it while building
-                                               the queue, not while an application is being filled in. --no-scroll
-                                               skips scrolling. DISCORD_GUILD_ID overrides the server.
+       discord_parse.py --browser [MAX_HOURS]  read the channels in a headless Chrome of its own (chrome_cdp.py, profile
+                                               ~/chrome-agent; sign in to Discord there once with `chrome_cdp.py login`
+                                               over VNC). It finds every intern-swe / entry-swe channel (US and CA) in
+                                               the sidebar, reads each, scrolling up until MAX_HOURS, then stops that
+                                               Chrome. It never touches the Firefox that applies, so it is safe at any
+                                               time. --no-scroll skips scrolling. DISCORD_GUILD_ID overrides the server.
 MAX_HOURS default 24
 API mode env (source scripts/secrets/job_host.env first):
   DISCORD_BOT_TOKEN           bot token (needs View Channel + Read Message History, Message Content intent on)
@@ -285,15 +283,8 @@ JSON.stringify(Array.from(document.querySelectorAll('a[href*="/channels/GUILD/"]
 """
 
 
-def _browser():
-    """browser.py (Playwright) is imported only in --browser mode; API mode needs no browser."""
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    import browser
-    return browser
-
-
 def ev(page, js):
-    return _browser().expr(page, js)
+    return page.evaluate('() => (%s)' % js)
 
 
 def wait_for(page, js, secs=25):
@@ -312,108 +303,80 @@ def navigate(page, url, secs=30):
     try:
         page.goto(url, wait_until='commit', timeout=secs * 1000)
     except Exception as e:
-        print('WARNING: navigation to %s: %s' % (url, _browser().short(e)), file=sys.stderr)
+        print('WARNING: navigation to %s: %s' % (url, str(e)[:200]), file=sys.stderr)
 
 
 def channel_hint(name):
     return 'newgrad' if re.search(r'entry', name, re.I) else 'intern'
 
 
-def run(sess, argv):
-    """Browser-daemon entry (browser.py runs it next to the browser): argv = [MAX_HOURS, 'scroll'|'no-scroll'].
-    Prints progress, then one line 'RESULT <json {msgs, read}>'."""
-    msgs, n = browser_messages(sess, float(argv[0]), scroll=argv[1] == 'scroll')
-    print('RESULT ' + json.dumps({'msgs': msgs, 'read': n}))
-    return 0
-
-
-def browser_messages(sess, max_h=24.0, scroll=True):
-    """Open the guild in a tab of its own, find the intern-swe / entry-swe channels in the sidebar, read each
-    (scrolling up until max_h), close the tab and bring the tab that was in front back. Runs in the browser daemon."""
-    seed = next(iter(SEED_CHANNELS))
+def read_channels(page, max_h, scroll):
+    """Read every wanted channel through a tab that is open on the Discord guild. Returns (messages, channels read)."""
     out, read = [], 0
-    front = sess.pick()  # the active tab, to bring back at the end
-    tab = next(((t, p) for t, p in sess.tabs() if 'discord.com/channels/%s' % GUILD in t.get('url', '')), None)
-    opened = tab is None
-    orig_url = None if opened else tab[0]['url']
-    if opened:
-        p = sess.new_tab('https://discord.com/channels/%s/%s' % (GUILD, seed))  # a new TAB of the current window
-        tab = sess.pick(sess.tab_id(p))
-    page = tab[1]
-    try:
-        sess.activate(page)
-        if not wait_for(page, 'document.querySelectorAll(\'li[id^="chat-messages-"]\').length > 0 || /\\/login/.test(location.pathname)', 40):
-            raise RuntimeError('Discord did not load a channel in 40 s; window shows: %s | %s | %s' % (ev(page, 'location.href'), ev(page, 'document.title'), (ev(page, 'document.body.innerText') or '')[:200].replace(chr(10), ' ')))
-        if '/login' in (ev(page, 'location.pathname') or ''):
-            raise RuntimeError('Discord is logged out in the agent browser (profile ~/firefox-agent); log in once by hand over VNC')
-        channels = dict(SEED_CHANNELS)
-        channels.update(load_channel_file())
-        for href, label in json.loads(ev(page, SIDEBAR_JS.replace('GUILD', GUILD)) or '[]'):
-            m = re.search(r'/channels/%s/(\d+)' % GUILD, href)
-            if m and WANT_CHANNEL.search(label):
-                channels[m.group(1)] = label[:60]
-        print('channels: ' + ', '.join('%s=%s' % (k, v) for k, v in channels.items()), file=sys.stderr)
-        for cid, name in channels.items():
-            if '/' + cid not in (ev(page, 'location.pathname') or ''):
-                navigate(page, 'https://discord.com/channels/%s/%s' % (GUILD, cid))
-                time.sleep(1.0)
-            if not wait_for(page, '(location.pathname.indexOf("/%s") >= 0) && document.querySelectorAll(\'li[id^="chat-messages-"]\').length > 0' % cid, 30):
-                print('WARNING: channel %s (%s) showed no messages' % (cid, name), file=sys.stderr)
-                continue
-            got = {}
-            hint = channel_hint(name)
+    if not wait_for(page, 'document.querySelectorAll(\'li[id^="chat-messages-"]\').length > 0 || /\\/login/.test(location.pathname)', 40):
+        raise RuntimeError('Discord did not load a channel in 40 s; window shows: %s | %s | %s' % (ev(page, 'location.href'), ev(page, 'document.title'), (ev(page, 'document.body.innerText') or '')[:200].replace(chr(10), ' ')))
+    if '/login' in (ev(page, 'location.pathname') or ''):
+        raise RuntimeError('Discord is logged out in the Chrome profile ~/chrome-agent; run `chrome_cdp.py login` over VNC and sign in once')
+    channels = dict(SEED_CHANNELS)
+    channels.update(load_channel_file())
+    for href, label in json.loads(ev(page, SIDEBAR_JS.replace('GUILD', GUILD)) or '[]'):
+        m = re.search(r'/channels/%s/(\d+)' % GUILD, href)
+        if m and WANT_CHANNEL.search(label):
+            channels[m.group(1)] = label[:60]
+    print('channels: ' + ', '.join('%s=%s' % (k, v) for k, v in channels.items()), file=sys.stderr)
+    for cid, name in channels.items():
+        if '/' + cid not in (ev(page, 'location.pathname') or ''):
+            navigate(page, 'https://discord.com/channels/%s/%s' % (GUILD, cid))
+            time.sleep(1.0)
+        if not wait_for(page, '(location.pathname.indexOf("/%s") >= 0) && document.querySelectorAll(\'li[id^="chat-messages-"]\').length > 0' % cid, 30):
+            print('WARNING: channel %s (%s) showed no messages' % (cid, name), file=sys.stderr)
+            continue
+        got = {}
+        hint = channel_hint(name)
 
-            def grab():
-                for it in ev(page, BROWSER_JS) or []:
-                    mid = it['id'].rsplit('-', 1)[-1]
-                    if mid.isdigit():
-                        got[mid] = {'id': mid, 'hint': hint,
-                                    'content': it['text'] + '\n' + '\n'.join(it.get('links') or [])}
-            grab()
-            if scroll:
-                now, stale = datetime.datetime.now(datetime.timezone.utc), 0
-                t0 = time.time()
-                for _ in range(MAX_SCROLLS):
-                    if time.time() - t0 > MAX_CHANNEL_SECS:
-                        print('WARNING: channel %s hit the %ds scroll limit' % (cid, MAX_CHANNEL_SECS), file=sys.stderr)
-                        break
-                    oldest = min((snowflake_time(i) for i in got), default=None)
-                    if oldest is None or (now - oldest).total_seconds() / 3600.0 > max_h:
-                        break
-                    before = len(got)
-                    if not ev(page, '(%s)(-1)' % SCROLL_JS):
-                        print('WARNING: no scroll container in channel %s' % cid, file=sys.stderr)
-                        break
-                    time.sleep(1.5)
-                    grab()
-                    stale = stale + 1 if len(got) == before else 0
-                    if stale >= 3:
-                        break
-            read += 1
-            out.extend(got.values())
-    finally:
-        if opened:
-            try:
-                sess.close_tab(page)
-            except Exception:
-                pass
-        elif orig_url:
-            navigate(page, orig_url, secs=5)
-        if front and front[0]['id'] != tab[0]['id']:
-            try:
-                sess.activate(front[1])
-            except Exception:
-                pass
+        def grab():
+            for it in ev(page, BROWSER_JS) or []:
+                mid = it['id'].rsplit('-', 1)[-1]
+                if mid.isdigit():
+                    got[mid] = {'id': mid, 'hint': hint,
+                                'content': it['text'] + '\n' + '\n'.join(it.get('links') or [])}
+        grab()
+        if scroll:
+            now, stale = datetime.datetime.now(datetime.timezone.utc), 0
+            t0 = time.time()
+            for _ in range(MAX_SCROLLS):
+                if time.time() - t0 > MAX_CHANNEL_SECS:
+                    print('WARNING: channel %s hit the %ds scroll limit' % (cid, MAX_CHANNEL_SECS), file=sys.stderr)
+                    break
+                oldest = min((snowflake_time(i) for i in got), default=None)
+                if oldest is None or (now - oldest).total_seconds() / 3600.0 > max_h:
+                    break
+                before = len(got)
+                if not ev(page, '(%s)(-1)' % SCROLL_JS):
+                    print('WARNING: no scroll container in channel %s' % cid, file=sys.stderr)
+                    break
+                time.sleep(1.5)
+                grab()
+                stale = stale + 1 if len(got) == before else 0
+                if stale >= 3:
+                    break
+        read += 1
+        out.extend(got.values())
     return out, read
 
 
+def browser_messages(max_h=24.0, scroll=True):
+    """Discord is read in a Chrome of its own (chrome_cdp.py, profile ~/chrome-agent, headless), not in the
+    Firefox that fills in applications: Discord kept logging out of that profile."""
+    import chrome_cdp
+    with chrome_cdp.chrome('https://discord.com/channels/%s/%s' % (GUILD, next(iter(SEED_CHANNELS)))) as page:
+        return read_channels(page, max_h, scroll)
+
+
 def emit(rows):
-    seen = set()
+    """rows is keyed by apply URL (query and trailing slash dropped), which is the only dedupe here: two postings
+    can share company, title and location and still be different positions."""
     for r in sorted(rows.values(), key=lambda r: r['age']):
-        rk = re.sub(r'[^a-z0-9]+', ' ', ('%s|%s|%s' % (r['company'], r['title'], r['location'])).lower()).strip()
-        if rk in seen:
-            continue
-        seen.add(rk)
         print('\t'.join([r['company'], r['title'], r['location'], r['work_model'], r['posted'],
                          '%.1f' % r['age'], r['url'], r['snippet'], r['kind']]))
 
@@ -423,16 +386,14 @@ SCROLL = '--no-scroll' not in sys.argv
 
 def main_browser(max_h):
     now = datetime.datetime.now(datetime.timezone.utc)
-    code, text = _browser().dispatch('discord_parse', [str(max_h), 'scroll' if SCROLL else 'no-scroll'], timeout=3600)
-    res = None
-    for line in text.splitlines():
-        if line.startswith('RESULT '):
-            res = json.loads(line[7:])
-        elif line.strip():
-            print(line, file=sys.stderr)
-    msgs, n = (res['msgs'], res['read']) if res else ([], 0)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    try:
+        msgs, n = browser_messages(max_h, scroll=SCROLL)
+    except Exception as e:
+        print('ERROR: %s' % e, file=sys.stderr)
+        msgs, n = [], 0
     if not n:
-        print('ERROR: no Discord channel could be read in the agent browser', file=sys.stderr)
+        print('ERROR: no Discord channel could be read in the Discord Chrome', file=sys.stderr)
         return 2
     rows = {}
     for m in msgs:
