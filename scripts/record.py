@@ -10,7 +10,7 @@
 STATUS is PENDING, APPLIED, INELIGIBLE, BLOCKED, FAILED or UNCONFIRMED.
   INELIGIBLE  the posting rules the applicant out (closed, citizenship, clearance, degree level, graduation date); never retried (attempts 2)
   BLOCKED     a fact the profile lacks, or a question that must not be guessed; waits for the owner to add it (attempts 2)
-  FAILED      a tool, site or account problem: errors, no email code, CAPTCHA (reason starts 'CAPTCHA': the owner applies by hand)
+  FAILED      a tool, site or account problem: errors, no email code, CAPTCHA
   UNCONFIRMED submitted, no confirmation seen
 The URL key must be a real URL (http...). The tool lowercases it, drops the query string, fragment and trailing slash,
 so pass the listing URL you were given. It refuses any other kind of key. This is what keeps the dedupe working.

@@ -16,9 +16,17 @@ Every frame is read, cross-origin iframes included; their items are tagged [in i
 cdp_act.py directly. Button x,y are viewport coordinates (the same ones `cdp_act.py click --xy` takes);
 scroll_needed_px is how far to scroll down (negative = up) to bring the button to mid screen.
 Field values are never printed (except with --answers), only whether a field is filled.
+
+CAPTCHA section (frames of CAPTCHA services, matched by URL): SHOWN = on screen now, and a screenshot of the page is
+saved into the current attempt's folder (captcha_<time>.png, at most 6 per listing); `not shown` = invisible mode or
+parked off the page, and those frames' contents are left out of the lists (their hidden text, such as 'Please try
+again', used to be read as a challenge); UNKNOWN = the check failed, a screenshot is saved to decide by.
 """
+import glob
 import os
+import re
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import answers  # noqa: E402
@@ -40,14 +48,79 @@ def frame_offset(fr):
     return [box['x'], box['y']]
 
 
+CAPTCHA_URL = re.compile(r'captcha|challenges\.cloudflare\.com|arkoselabs|funcaptcha|geetest', re.I)
+VENDORS = [('hcaptcha', 'hCaptcha'), ('recaptcha', 'reCAPTCHA'), ('captcha-delivery', 'DataDome'),
+           ('cloudflare', 'Cloudflare Turnstile'), ('arkose', 'Arkose'), ('funcaptcha', 'Arkose'), ('geetest', 'GeeTest')]
+MAX_SHOTS = 6  # CAPTCHA screenshots kept per attempt
+
+
+def vendor(url):
+    u = url.lower()
+    return next((name for key, name in VENDORS if key in u), 'CAPTCHA')
+
+
+def captcha_state(fr):
+    """For a frame whose URL belongs to a CAPTCHA service: 'shown' when a person would see it on the page,
+    'badge' for an invisible-mode CAPTCHA's frame (it only challenges after a submit, often not at all),
+    'hidden' when it is off the page, transparent, hidden or tiny (invisible CAPTCHAs park their challenge frame
+    far off-screen until they need it), 'unknown' when the check itself failed. Returns (state, box).
+    Not a CAPTCHA frame: (None, None)."""
+    if fr.parent_frame is None or not CAPTCHA_URL.search(fr.url or ''):
+        return None, None
+    try:
+        el = fr.frame_element()
+        box = el.bounding_box()
+        seen = el.evaluate(
+            '''e => { for (; e && e.nodeType === 1; e = e.parentElement) {
+                        const s = getComputedStyle(e);
+                        if (s.visibility === 'hidden' || s.display === 'none' || parseFloat(s.opacity) < 0.05) return false; }
+                      return true; }''')
+        sx, sy = fr.page.evaluate('[scrollX, scrollY]')
+    except Exception as e:
+        return 'unknown', {'error': str(e)[:160]}
+    if 'invisible' in (fr.url or '').lower():
+        return 'badge', box
+    if not seen or not box or box['width'] < 30 or box['height'] < 30:
+        return 'hidden', box
+    if box['x'] + sx + box['width'] <= 0 or box['y'] + sy + box['height'] <= 0:  # left of or above the document
+        return 'hidden', box
+    return 'shown', box
+
+
+def captcha_shot(page):
+    """Screenshot of a shown CAPTCHA into the current attempt's folder (at most MAX_SHOTS). Returns the path or a note."""
+    try:
+        import attempt
+        aid = attempt.current_id()
+        if not aid:
+            return 'no screenshot (no listing started with budget.py)'
+        d = attempt.folder(aid)
+        os.makedirs(d, exist_ok=True)
+        if len(glob.glob(os.path.join(d, 'captcha_*.png'))) >= MAX_SHOTS:
+            return 'no screenshot (%d already saved for this listing)' % MAX_SHOTS
+        path = os.path.join(d, 'captcha_%s.png' % time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()))
+        page.screenshot(path=path, timeout=15000)
+        return 'screenshot saved: ' + path
+    except Exception as e:
+        return 'screenshot failed: %s' % str(e)[:120]
+
+
 def inspect(page, mode=''):
     """Run dom.js in every visible frame. Returns (top info, buttons, fields, unreadable frame urls, frames read,
-    choice rows, error messages, [(frame tag, text)])."""
+    choice rows, error messages, [(frame tag, text)]). inspect.captchas lists the CAPTCHA frames found; the contents
+    of hidden or invisible-mode ones are left out, since nothing in them is on screen."""
     top_h = page.evaluate('innerHeight')
     info, buttons, fields, unreadable, nested = None, [], [], [], 0
     choices, errors, texts = [], [], []
     page_answers = []
+    inspect.captchas = []
     for fr in page.frames:
+        state, box = captcha_state(fr)
+        if state:
+            inspect.captchas.append({'state': state, 'vendor': vendor(fr.url), 'host': browser.host_of(fr.url),
+                                     'box': box})
+            if state in ('hidden', 'badge'):
+                continue
         off = frame_offset(fr)
         if off is None:
             continue
@@ -122,6 +195,24 @@ def run(sess, argv):
         print('ERROR / VALIDATION MESSAGES SHOWN:')
         for e in errors:
             print('  ' + e)
+    if inspect.captchas:
+        shown = [c for c in inspect.captchas if c['state'] == 'shown']
+        print('CAPTCHA:')
+        for c in shown:
+            b = c['box']
+            print('  SHOWN: %s, %dx%d at %d,%d [%s] - on screen now: follow the CAPTCHA rule' % (
+                c['vendor'], b['width'], b['height'], b['x'], b['y'], c['host']))
+        for c in inspect.captchas:
+            if c['state'] == 'unknown':
+                print('  UNKNOWN: %s frame [%s]; could not tell whether it is on screen (%s). Look at a screenshot: '
+                      'a challenge you can see is SHOWN, anything else is not a stop.' % (c['vendor'], c['host'], c['box'].get('error')))
+        if shown or any(c['state'] == 'unknown' for c in inspect.captchas):
+            print('  ' + captcha_shot(page))
+        quiet = sorted({c['vendor'] for c in inspect.captchas if c['state'] in ('hidden', 'badge')}
+                       - {c['vendor'] for c in inspect.captchas if c['state'] in ('shown', 'unknown')})
+        for v in quiet:
+            print('  not shown: %s is on the page but shows no challenge (invisible mode, or parked off-screen); its '
+                  'frames are left out above. Not a stop: carry on; it may show a challenge after Next or Submit.' % v)
     if nested:
         print('NOTE: %d iframe(s) were read; their items are tagged [in iframe <host>]' % nested)
     if unreadable:

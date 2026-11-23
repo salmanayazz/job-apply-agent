@@ -252,11 +252,7 @@ def cmd_screen(a):
         if r.returncode:
             print('  record failed: ' + (r.stdout + r.stderr).strip()[-200:])
     print('\nscreened: %d skipped%s' % (len(skipped), ' (dry run, nothing recorded)' if a.dry_run else ''))
-    if skipped:
-        print('DISCORD (send as ONE message, these lines only, in the parent\'s FAILED format):')
-        for row, reason in skipped:
-            plain = re.sub(r'\s*\(.*$', '', reason.split(': ', 1)[-1]).rstrip('. ')
-            print('FAILED: %s - %s - Reason: %s. <%s>' % (row['company'], row['title'], plain, row['url'].split('?')[0]))
+
 
 
 def remaining(a):

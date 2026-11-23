@@ -41,7 +41,7 @@ Filter in this order:
 If the queue is empty and `reapply.py pending` shows pending=0, send nothing to Discord, write the run log, and finish. With pending requests, write the queue file anyway (it may be empty) and continue with Phase 1B.
 
 PHASE 1B: CLI PRESCREEN (over vm_ssh, before opening any application page)
-STEP 1 (automatic skips): write the queue to /home/hermes/scratch/queue.tsv (tab separated: idx country company title location url posted source url_key role_key), then run `python3 /home/hermes/job-apps/scripts/screen_queue.py screen --run-log <this run's log file>`. For every Jobright listing it reads the listing data over curl and records as INELIGIBLE (attempts 2) the ones that cannot be applied to: closed, U.S. citizenship required (US), security clearance required (US), no visa sponsorship / US work authorization required (US), Master's or PhD only, or a Jobright 'Graduate by' date before the resume's graduation date. It writes those records itself; do not write them again. Remove every SKIP row from the queue. Send the lines under its DISCORD heading, unchanged, as the single prescreen message (Phase 4). Rows marked OK or UNSCREENED stay in the queue and go through STEP 2.
+STEP 1 (automatic skips): write the queue to /home/hermes/scratch/queue.tsv (tab separated: idx country company title location url posted source url_key role_key), then run `python3 /home/hermes/job-apps/scripts/screen_queue.py screen --run-log <this run's log file>`. For every Jobright listing it reads the listing data over curl and records as INELIGIBLE (attempts 2) the ones that cannot be applied to: closed, U.S. citizenship required (US), security clearance required (US), no visa sponsorship / US work authorization required (US), Master's or PhD only, or a Jobright 'Graduate by' date before the resume's graduation date. It writes those records itself; do not write them again. Remove every SKIP row from the queue. Rows marked OK or UNSCREENED stay in the queue and go through STEP 2.
 STEP 2 (graduation sentences):
 For every queued listing whose URL is a jobright.ai/jobs/info/ page, run `python3 /home/hermes/job-apps/scripts/prescreen.py <url> <url> ...` (batches of up to 12 URLs per call). It reads the posting text over curl and prints one line per listing: id | company | title | published | FLAGS | exact qualification sentences that mention graduation, enrollment, or degree level. FLAGS can be TITLE_MASTERS, TITLE_PHD, EDU_SNIPPET, NO_DATA, or NONE. The script only gathers text; YOU decide eligibility by comparing the sentences with the dates in ~/job-apps/professional-portfolio/resume.tex using the GRADUATION CHECK RULES (used here for the prescreen; the subagent applies the same rules on the real application page): the applicant can graduate on any date in the 'Graduation range' line of applicant_profile.txt (default: the 'Expected graduation (default)' line), not only the date printed in resume.tex. Read the posting's graduation requirement (a window, a 'graduate by' or 'graduate after' date, enrolled or returning students, final-year only) as limits on that date and run `python3 /home/hermes/job-apps/scripts/resume_variant.py pick [--on-or-after "Mon YYYY"] [--on-or-before "Mon YYYY"]`. It prints NONE (exit 1) only when no date in the range meets the posting: then mark the listing INELIGIBLE (graduation date too early / too late, quoting the posting), with attempts 2 so it is never retried, and remove it from the queue. Otherwise keep it; the subagent states the picked date. A requirement about the degree itself (Master's or PhD only, a degree already completed, a class standing such as sophomore) is not a date and is judged as before.
 
@@ -55,7 +55,7 @@ Task fields for each delegate_task call:
 After each subagent returns:
 1. Read its JSON. If it returned no result, an error, or a timeout, treat it as FAILED with the reason 'subagent error: <short text>' and capture evidence yourself: run `python3 /home/hermes/job-apps/scripts/diagnose.py --label "<company>" --note "subagent returned no result: <exact error text, the delegate_task output, and how long it ran>"`, then write the record with `--step "subagent crashed" --debug-dir <folder> --detail "<the exact error text and what you know>"`. For a FAILED or UNCONFIRMED result whose record has no debug_dir, do the same with the note 'subagent gave no debug evidence'. Never put secrets in these.
 2. Check the record on the VM with `python3 /home/hermes/job-apps/scripts/record.py has --url-key <listing URL>`. Subagents write their own final record with the same tool. If it prints `none` or an older status than the subagent's JSON, write it yourself with `python3 /home/hermes/job-apps/scripts/record.py write <STATUS> ...` (it will not duplicate a line that already exists). Never write the file by hand.
-3. If the status is APPLIED, confirm a line for the listing exists in ~/job-apps/scripts/data/applied_jobs.txt. Then close the tabs (see the start of this phase) and note the listing's result (status, company, role, and whether the reason starts with 'CAPTCHA') for the Phase 4 message. Send nothing to Discord per listing.
+3. If the status is APPLIED, confirm a line for the listing exists in ~/job-apps/scripts/data/applied_jobs.txt. Then close the tabs (see the start of this phase) and note the listing's result (status, company, role) for the Phase 4 message. Send nothing to Discord per listing.
 4. Move straight to the next listing. KEEP GOING until every queued listing has a recorded status: an INELIGIBLE, BLOCKED, FAILED or UNCONFIRMED subagent result applies to that listing only. The one reason to stop early is a run-wide blocker (vm_ssh unreachable after two retries, or delegate_task failing for every listing for the same reason); then record the unprocessed listings and report them.
 If the delegate_task tool is not available or returns a tool error on the first call (for example about delegation depth), stop the run WITHOUT applying to anything and report the exact error text as the blocker. Do not fall back to applying yourself.
 Budget: each subagent has the 10 minute per listing limit written in its rules file. You do not count actions.
@@ -68,22 +68,30 @@ PHASE 3: RECORDS (formats; the record tool writes them, so you never type them)
 
 PHASE 4: NOTIFY (Discord, over vm_ssh)
 The webhook URL is in DISCORD_WEBHOOK, set in /home/hermes/job-apps/scripts/secrets/job_host.env on the VM. Run this step with vm_ssh execute_command and source /home/hermes/job-apps/scripts/secrets/job_host.env in the same call. Never print it.
-You are the only one who notifies; subagents never send anything. Send ONE short message at the end of the run, after the last listing's tabs are closed, covering every listing that went to a subagent plus those removed by the CLI prescreen (Phase 1B). If the run stops early on a run-wide blocker, send the message for what was processed, then report the blocker.
-Format: a group header in capitals, then one `COMPANY - TITLE` line per listing. No links, no reasons, no other text. Leave out empty groups. Example (an illustration of the layout):
+You are the only one who notifies; subagents never send anything. Send ONE message at the end of the run, after the last listing's tabs are closed, covering every listing that went to a subagent (the CLI prescreen removals are INELIGIBLE and are not reported). If the run stops early on a run-wide blocker, send the message for what was processed, then report the blocker.
+Format: Discord markdown, in this order, separated by blank lines so the sections read apart:
+1. A run block: a bold title line with the run id (the ~/run_logs file stem of this run), then one line with the start time (UTC), the duration, and the counts for the round (applied, failed, blocked, unconfirmed, ineligible, skipped; leave out zero counts). Take the counts from `python3 /home/hermes/job-apps/ui/review.py rounds --last 1` so they match the review UI.
+2. One section per group, each starting with a header line `## <Group> (<n>)`: Applied first, then Failed. Leave out empty groups. Under the header, one bullet per listing: `**Company** - Title (Location)`. For a Failed listing add a second indented line with the short reason from the record (a few words, the same text recorded for the attempt; never a link, password, code or other secret).
+3. A final line only if the run stopped early on a run-wide blocker: `Run stopped: <blocker>`.
+Illustration of the layout (not a template to copy values from):
 
-SUCCESS
-Acme - Software Engineer Intern
-FAIL
-Beta - Data Intern
-Gamma - ML Intern
-MANUAL
-Delta - Research Intern
+**Run 2026-01-01T10-00-00Z**
+Started 10:00 UTC, took 42 min. Applied 1, Failed 2, Skipped 5
 
-SUCCESS = status APPLIED. MANUAL = the reason starts with 'CAPTCHA' (the owner must apply by hand). FAIL = everything else (FAILED, BLOCKED, INELIGIBLE, UNCONFIRMED, subagent errors, prescreen removals).
+## Applied (1)
+- **Acme** - Software Engineer Intern (Toronto)
+
+## Failed (2)
+- **Beta** - Data Intern (Remote)
+  Reason: the form rejected the phone number
+- **Gamma** - ML Intern (NYC)
+  Reason: verification code never arrived
+
+Applied = status APPLIED. Failed = every other result except INELIGIBLE (FAILED, BLOCKED, UNCONFIRMED, subagent errors). INELIGIBLE listings, including the ones the prescreen removed, are never listed in Discord (they only show in the counts). No links.
 Build the payload with jq so quotes in titles cannot break the JSON:
 `jq -n --arg c "$MSG" '{content:$c}' | curl -sS -A 'Hermes-Cron/1.0' -X POST -H 'Content-Type: application/json' -d @- "$DISCORD_WEBHOOK"`
-If the response is HTTP 429, wait the retry_after time and retry once. Keep each message under 1900 characters; if longer, split between lines and repeat the group header on the continuation. If a send does not return HTTP 2xx, retry once and note the failure in the run log; a failed notification never stops the run.
-- Send nothing if no listing went to a subagent and none was prescreen-removed.
+If the response is HTTP 429, wait the retry_after time and retry once. Keep each message under 1900 characters; if longer, split between listings (never inside one) and repeat the group header on the continuation; the run block goes in the first message only. If a send does not return HTTP 2xx, retry once and note the failure in the run log; a failed notification never stops the run.
+- Send nothing if there is nothing to list (no APPLIED and no FAIL results).
 - A listing that was skipped as already attempted is never reported.
 - Send nothing else to Discord.
 
