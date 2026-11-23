@@ -29,6 +29,9 @@ tab is the newest one (including a tab a page opened) or the one last activated.
   cookies --clear DOMAIN                 delete that site's cookies (fixes a redirect loop from stale sign-in state)
   shot   [PATH] [--full]                 save a PNG screenshot (default /home/hermes/scratch/shot.png)
   wait   [--text T] [--sel CSS] [--seconds N] [--timeout 15]
+  jobright-check                         on a Jobright listing tab: prints APPLY_BUTTON (not applied yet) or NO_APPLY_BUTTON (Jobright already counts it as applied)
+  jobright-applied                       after an APPLIED record: on the Jobright listing tab, press "Apply with autofill" (which opens
+                                         Jobright's "have you applied?" popup), answer Yes, close the tab that press opened
 
 Typed values are never echoed back; the tool reports only lengths and whether '@' arrived.
 Browser dialogs (alert/confirm/leave-page) are accepted and reported as a DIALOG line; prompts are dismissed.
@@ -943,6 +946,137 @@ def _frame_count(fr, sel):
         return False
 
 
+APPLY_BTN = re.compile(r'^\W*apply\s+with\s+auto[\s-]?fill\W*$', re.I)
+APPLIED_Q = re.compile(r'(have|did)\s+you\s+(already\s+)?appl(y|ied)|applied\s+(to|for)\s+(this|the)\s+(job|position|role)', re.I)
+YES_BTN = re.compile(r'^\W*yes\b', re.I)
+
+
+def _applied_prompt(p):
+    """(question locator, Yes locator) of a visible 'have you applied?' popup in any frame of p, else None."""
+    for fr in p.frames:
+        try:
+            qs = fr.get_by_text(APPLIED_Q)
+            for i in range(min(qs.count(), 5)):
+                q = qs.nth(i)
+                if not q.is_visible():
+                    continue
+                box = q.locator('xpath=ancestor-or-self::*[.//button or .//*[@role="button"]][1]')
+                for yes in (box.get_by_role('button', name=YES_BTN), box.get_by_text(YES_BTN)):
+                    if yes.count() and yes.first.is_visible():
+                        return q, yes.first
+        except browser.PWError:
+            continue
+    return None
+
+
+def _apply_button(p):
+    for fr in p.frames:
+        for loc in (fr.get_by_role('button', name=APPLY_BTN), fr.get_by_text(APPLY_BTN)):
+            try:
+                if loc.count() and loc.first.is_visible():
+                    return loc.first
+            except browser.PWError:
+                continue
+    return None
+
+
+def cmd_jobright_check(sess, args):
+    """Jobright shows "Apply with autofill" only for jobs not yet applied to; without it the job is already applied."""
+    t, p = page_of(sess, args)
+    if 'jobright.ai' not in p.url:
+        print('ERROR: the tab is not a jobright.ai page (%s)' % p.url[:100])
+        sys.exit(1)
+    try:
+        p.wait_for_load_state('load', timeout=15000)
+    except browser.PWError:
+        pass
+    end = time.time() + 12  # the page is drawn by script: give the button time to appear
+    while time.time() < end:
+        if _apply_button(p):
+            print('APPLY_BUTTON: Jobright shows "Apply with autofill"; not applied yet')
+            return
+        time.sleep(1)
+    body = ' '.join(p.inner_text('body', timeout=3000).split()).lower() if p.url else ''
+    if len(body) < 200:
+        print('UNKNOWN: the page looks empty or unloaded (%d characters); reload and check again' % len(body))
+        sys.exit(2)
+    print('NO_APPLY_BUTTON: Jobright shows no "Apply with autofill" after 12 s; it counts this job as already applied')
+    sys.exit(3)
+
+
+def cmd_jobright_applied(sess, args):
+    """Mark the job applied on Jobright: its "Apply with autofill" press raises a "have you applied?" popup; answer Yes."""
+    tabs = sess.tabs()
+    if args.tab is not None:
+        t, jp = sess.pick(args.tab)
+    else:
+        t, act = sess.pick(None)  # the active tab first (the listing just opened), else the newest Jobright tab
+        jp = act if 'jobright.ai' in t['url'] else next((pg for inf, pg in reversed(tabs) if 'jobright.ai' in inf['url']), None)
+        if jp is None:
+            print('ERROR: no jobright.ai tab is open; open the listing URL with `new` first')
+            sys.exit(1)
+    before = {id(pg) for _, pg in tabs}
+    sess.activate(jp)
+    found = _applied_prompt(jp)
+    if not found:
+        btn = None
+        for fr in jp.frames:
+            for loc in (fr.get_by_role('button', name=APPLY_BTN), fr.get_by_text(APPLY_BTN)):
+                try:
+                    if loc.count() and loc.first.is_visible():
+                        btn = loc.first
+                        break
+                except browser.PWError:
+                    continue
+            if btn:
+                break
+        if btn is None:
+            print('NOT FOUND: no "Apply with autofill" button and no "have you applied" popup on %s' % jp.url[:100])
+            metrics.log('jobright_mark', False, host='jobright.ai', detail='no Apply with autofill button')
+            sys.exit(1)
+        smooth_scroll.bring_into_view(btn)
+        btn.click(timeout=5000)
+        print('pressed "Apply with autofill"')
+        end = time.time() + 15
+        while time.time() < end and not found:
+            time.sleep(1)
+            found = _applied_prompt(jp)
+            if not found:  # the popup may wait for the tab to be in front again
+                try:
+                    sess.activate(jp)
+                except browser.PWError:
+                    pass
+    for inf, pg in sess.tabs():  # tabs the press opened (the employer page again): not needed
+        if id(pg) not in before:
+            try:
+                sess.close_tab(pg)
+                print('closed the tab the button opened')
+            except browser.PWError:
+                pass
+    if not found:
+        shot = os.path.expanduser('~/scratch/jobright_mark.png')
+        try:
+            os.makedirs(os.path.dirname(shot), exist_ok=True)
+            sess.activate(jp)
+            jp.screenshot(path=shot)
+        except browser.PWError:
+            shot = '-'
+        print('NOT FOUND: no "have you applied" popup within 15 s (screenshot %s)' % shot)
+        metrics.log('jobright_mark', False, host='jobright.ai', detail='no applied popup after Apply with autofill')
+        sys.exit(1)
+    q, yes = found
+    sess.activate(jp)
+    asked = ' '.join(q.inner_text(timeout=2000).split())[:100]
+    yes.click(timeout=5000)
+    time.sleep(1.5)
+    if _applied_prompt(jp):
+        print('FAILED: the popup is still open after clicking Yes: %r' % asked)
+        metrics.log('jobright_mark', False, host='jobright.ai', detail='popup stayed after Yes: %s' % asked)
+        sys.exit(1)
+    print('answered Yes to %r; popup closed' % asked)
+    metrics.log('jobright_mark', True, host='jobright.ai', detail='answered Yes to: %s' % asked)
+
+
 def parser():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument('--tab', default=None, help='tab index from `tabs`, or a tab id')
@@ -978,6 +1112,8 @@ def parser():
     p = sub.add_parser('shot', parents=[common]); p.add_argument('path', nargs='?'); p.add_argument('--full', action='store_true'); p.set_defaults(fn=cmd_shot)
     p = sub.add_parser('wait', parents=[common]); p.add_argument('--text'); p.add_argument('--sel')
     p.add_argument('--seconds', type=float); p.add_argument('--timeout', type=float, default=15); p.set_defaults(fn=cmd_wait)
+    p = sub.add_parser('jobright-applied', parents=[common]); p.set_defaults(fn=cmd_jobright_applied)
+    p = sub.add_parser('jobright-check', parents=[common]); p.set_defaults(fn=cmd_jobright_check)
     return ap
 
 
