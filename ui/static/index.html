@@ -3,9 +3,9 @@
 <title>Applications</title>
 <style>
 :root{--bg:#f6f7f9;--fg:#1c2330;--mut:#667085;--card:#fff;--bd:#d9dee7;--acc:#2f5bea;--MANUAL:#0e7490;
-  --APPLIED:#127a3d;--FAILED:#b42318;--UNCONFIRMED:#b54708;--BLOCKED:#6941c6;--SKIPPED:#667085;--INPROGRESS:#2f5bea;--OTHER:#667085}
+  --APPLIED:#127a3d;--FAILED:#b42318;--UNCONFIRMED:#b54708;--BLOCKED:#6941c6;--INELIGIBLE:#475467;--SKIPPED:#667085;--INPROGRESS:#2f5bea;--OTHER:#667085}
 @media (prefers-color-scheme:dark){:root{--bg:#12151b;--fg:#e6e9ef;--mut:#98a2b3;--card:#1b2029;--bd:#2d3542;--acc:#7c9bff;--MANUAL:#22d3ee;
-  --APPLIED:#4ade80;--FAILED:#f87171;--UNCONFIRMED:#fbbf24;--BLOCKED:#b39ddb;--SKIPPED:#98a2b3;--INPROGRESS:#7c9bff;--OTHER:#98a2b3}}
+  --APPLIED:#4ade80;--FAILED:#f87171;--UNCONFIRMED:#fbbf24;--BLOCKED:#b39ddb;--INELIGIBLE:#a0a9b8;--SKIPPED:#98a2b3;--INPROGRESS:#7c9bff;--OTHER:#98a2b3}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,sans-serif;height:100vh;display:flex;flex-direction:column}
 a{color:var(--acc)}
@@ -115,8 +115,8 @@ dialog .btns{display:flex;gap:8px;justify-content:flex-end}
   </div>
 </div>
 <script>
-const GROUPS=['APPLIED','MANUAL','FAILED','UNCONFIRMED','BLOCKED','SKIPPED','IN PROGRESS','OTHER'];
-const LABEL={APPLIED:'applied',MANUAL:'applied by hand',FAILED:'failed',UNCONFIRMED:'unconfirmed',BLOCKED:'blocked',SKIPPED:'skipped','IN PROGRESS':'in progress',OTHER:'other'};
+const GROUPS=['APPLIED','MANUAL','FAILED','UNCONFIRMED','BLOCKED','INELIGIBLE','SKIPPED','IN PROGRESS','OTHER'];
+const LABEL={APPLIED:'applied',MANUAL:'applied by hand',FAILED:'failed',UNCONFIRMED:'unconfirmed',BLOCKED:'blocked (missing info)',INELIGIBLE:'ineligible',SKIPPED:'skipped','IN PROGRESS':'in progress',OTHER:'other'};
 let rounds=[],all=[],cur=null,tab='desc',verdict='unreviewed',open=new Set(),q='',showSkipped=false,onlyUnaudited=false;
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));

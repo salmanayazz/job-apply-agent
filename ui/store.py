@@ -27,7 +27,7 @@ import manual  # noqa: E402
 
 VERDICTS = ('unreviewed', 'success', 'failure')
 AUDITORS = ('owner', 'claude')
-GROUPS = ('APPLIED', 'MANUAL', 'FAILED', 'UNCONFIRMED', 'BLOCKED', 'SKIPPED', 'IN PROGRESS', 'OTHER')
+GROUPS = ('APPLIED', 'MANUAL', 'FAILED', 'UNCONFIRMED', 'BLOCKED', 'INELIGIBLE', 'SKIPPED', 'IN PROGRESS', 'OTHER')
 ID_RX = attempt.ID_RX
 html_to_text = attempt.html_to_text
 _imported = [0.0]
@@ -57,7 +57,7 @@ def group(m):
     if m.get('manual'):
         return 'MANUAL'  # applied by hand by the owner (manual.py): APPLIED in the records, not the bot's success
     s = (m.get('status') or '').upper()
-    if s == 'BLOCKED' and (m.get('reason') or '').lower().startswith('prescreen'):
+    if s in ('BLOCKED', 'INELIGIBLE') and (m.get('reason') or '').lower().startswith('prescreen'):
         return 'SKIPPED'
     return s if s in GROUPS else 'OTHER'  # older run logs: NOT_ATTEMPTED, INCOMPLETE and the like
 
@@ -132,7 +132,7 @@ def totals():
     c = {g: 0 for g in GROUPS}
     for a in attempts():
         c[a['group']] += 1
-    tried = c['APPLIED'] + c['FAILED'] + c['UNCONFIRMED'] + c['BLOCKED']  # the bot's tries: MANUAL is not one
+    tried = c['APPLIED'] + c['FAILED'] + c['UNCONFIRMED'] + c['BLOCKED'] + c['INELIGIBLE']  # the bot's tries: MANUAL is not one
     every = attempts()
     return {'counts': c, 'total': sum(c.values()), 'rounds': len(rounds()), 'audited': sum(a['audited'] for a in every),
             'success_rate': round(100.0 * c['APPLIED'] / tried, 1) if tried else None}

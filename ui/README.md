@@ -22,7 +22,7 @@ The run writes it; this UI only reads it, plus the review fields and reapply req
   status and reason, and the answers when an answers file matches. They have no posting or resume, because nothing
   kept them then.
 
-Status groups: APPLIED, MANUAL (applied by hand; not counted in the bot's success rate), FAILED, UNCONFIRMED, BLOCKED, SKIPPED (= BLOCKED by the prescreen), IN PROGRESS, and OTHER
+Status groups: APPLIED, MANUAL (applied by hand; not counted in the bot's success rate), FAILED, UNCONFIRMED, BLOCKED (missing info), INELIGIBLE (the posting rules the applicant out), SKIPPED (= removed by the prescreen; older ones are BLOCKED), IN PROGRESS, and OTHER
 (old run-log statuses such as NOT_ATTEMPTED).
 
 ## Reapply

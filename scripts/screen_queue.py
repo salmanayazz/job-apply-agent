@@ -3,7 +3,7 @@
 
   screen_queue.py screen [--queue FILE] [--dry-run] [--run-log FILE]
       For every queue row with no record yet that is a Jobright listing, fetch the listing data (no browser) and
-      skip it when it cannot be applied to. Each skip is written with record.py as BLOCKED, attempts 2, so it is
+      skip it when it cannot be applied to. Each skip is written with record.py as INELIGIBLE, attempts 2, so it is
       never retried. Prints one line per row:  SKIP|OK|UNSCREENED <tab> queue# <tab> company <tab> title <tab> reason
       and at the end a DISCORD block (parent's 'FAILED: company - role - Reason: ... <link>' format) to send as one message.
   screen_queue.py next [--queue FILE] [--since ISO] [-n N]
@@ -244,7 +244,7 @@ def cmd_screen(a):
         skipped.append((row, reason))
         if a.dry_run:
             continue
-        cmd = [sys.executable, os.path.join(HERE, 'record.py'), 'write', 'BLOCKED', '--url-key', row['url'],
+        cmd = [sys.executable, os.path.join(HERE, 'record.py'), 'write', 'INELIGIBLE', '--url-key', row['url'],
                '--role-key', row['rk'], '--attempts', '2', '--reason', 'prescreen ' + reason]
         if a.run_log:
             cmd += ['--run-log', a.run_log, '--listing', '%s - %s' % (row['company'], row['title'])]

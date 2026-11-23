@@ -7,7 +7,11 @@
                   [--detail TEXT --debug-dir DIR --step TEXT]   (debugging info: goes only into the run log line, never into attempted_jobs.txt)
   record.py has --url-key URL      print the newest status recorded for that URL key, or 'none'
 
-STATUS is PENDING, APPLIED, FAILED, BLOCKED or UNCONFIRMED.
+STATUS is PENDING, APPLIED, INELIGIBLE, BLOCKED, FAILED or UNCONFIRMED.
+  INELIGIBLE  the posting rules the applicant out (closed, citizenship, clearance, degree level, graduation date); never retried (attempts 2)
+  BLOCKED     a fact the profile lacks, or a question that must not be guessed; waits for the owner to add it (attempts 2)
+  FAILED      a tool, site or account problem: errors, no email code, CAPTCHA (reason starts 'CAPTCHA': the owner applies by hand)
+  UNCONFIRMED submitted, no confirmation seen
 The URL key must be a real URL (http...). The tool lowercases it, drops the query string, fragment and trailing slash,
 so pass the listing URL you were given. It refuses any other kind of key. This is what keeps the dedupe working.
 The role key is company|title|location, lowercased with punctuation removed.
@@ -28,7 +32,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.environ.get('JOB_APPS_DATA_DIR') or os.path.join(HERE, 'data')
 LOCK = os.environ.get('JOB_APPS_LOCK') or '/home/hermes/.jobs.lock'
-STATUSES = ('PENDING', 'APPLIED', 'FAILED', 'BLOCKED', 'UNCONFIRMED')
+STATUSES = ('PENDING', 'APPLIED', 'FAILED', 'BLOCKED', 'INELIGIBLE', 'UNCONFIRMED')
 DUP_MINUTES = 15
 
 
