@@ -62,6 +62,20 @@ def engine():
     return None, None
 
 
+def for_engine(tex, name):
+    """tex ready for the engine: tectonic is XeTeX, where the pdfTeX-only unicode-mapping lines are not needed (XeTeX writes Unicode text itself)."""
+    if name == 'tectonic':
+        return re.sub(r'(?m)^(\s*)(\\input\{glyphtounicode\}|\\pdfgentounicode\s*=\s*1)', r'\1% \2  % pdfTeX only', tex)
+    return tex
+
+
+def compile_tex(folder, name, exe):
+    """Compile folder/resume.tex to folder/resume.pdf; returns the CompletedProcess."""
+    cmd = {'tectonic': [exe, '--keep-logs', 'resume.tex'], 'latexmk': [exe, '-pdf', '-interaction=nonstopmode', '-halt-on-error', 'resume.tex'],
+           'pdflatex': [exe, '-interaction=nonstopmode', '-halt-on-error', 'resume.tex']}[name]
+    return subprocess.run(cmd, cwd=folder, capture_output=True, text=True, timeout=300)
+
+
 def fresh(pdf):
     return os.path.exists(pdf) and os.path.getmtime(pdf) >= os.path.getmtime(portfolio.RESUME_TEX)
 
@@ -82,15 +96,12 @@ def variant_pdf(d, build=True):
     os.makedirs(folder, exist_ok=True)
     tex = open(portfolio.RESUME_TEX, encoding='utf-8').read()
     new = DATE_RX.sub(lambda m: m.group(1) + fmt(d), tex, count=1)
-    if name == 'tectonic':  # XeTeX: pdfTeX-only unicode-mapping lines are not needed (XeTeX writes Unicode text itself)
-        new = re.sub(r'(?m)^(\s*)(\\input\{glyphtounicode\}|\\pdfgentounicode\s*=\s*1)', r'\1% \2  % pdfTeX only', new)
+    new = for_engine(new, name)
     changed = [b for a, b in zip(tex.splitlines(), new.splitlines()) if a != b]
     if len(tex.splitlines()) != len(new.splitlines()) or len([c for c in changed if 'pdfTeX only' not in c]) != (0 if d == master_date() else 1):
         raise SystemExit('ERROR: the copy differs from resume.tex in more than the date line; nothing built')
     open(os.path.join(folder, 'resume.tex'), 'w', encoding='utf-8').write(new)
-    cmd = {'tectonic': [exe, '--keep-logs', 'resume.tex'], 'latexmk': [exe, '-pdf', '-interaction=nonstopmode', '-halt-on-error', 'resume.tex'],
-           'pdflatex': [exe, '-interaction=nonstopmode', '-halt-on-error', 'resume.tex']}[name]
-    r = subprocess.run(cmd, cwd=folder, capture_output=True, text=True, timeout=300)
+    r = compile_tex(folder, name, exe)
     if r.returncode != 0 or not os.path.exists(pdf):
         return None, 'compiling the %s copy failed (%s exit %d); see %s' % (fmt(d), name, r.returncode, folder)
     chk = subprocess.run([sys.executable, os.path.join(HERE, 'check_resume.py'), pdf], capture_output=True, text=True)
