@@ -98,6 +98,10 @@ def extract_codes(subject, body):
 
 LINK = re.compile(r'https?://[^\s"\'<>]*(verif|confirm|activat|validate|token|auth)[^\s"\'<>]*', re.I)
 URL = re.compile(r'https?://[^\s"\'<>()\[\]]+', re.I)
+ANCHOR = re.compile(r'<a\b[^>]*?href\s*=\s*["\']([^"\']+)["\'][^>]*>(.*?)</a>', re.I | re.S)
+# Visible text of a link that verifies the address or carries the candidate on into the application.
+ACTION_TEXT = re.compile(r'\b(verif|confirm|activat|validat|start (your|the|my) application|continue (your|the|my) application|'
+                         r'complete (your|the|my) (application|registration|account)|sign ?in|log ?in)', re.I)
 NOT_VERIFY = re.compile(r'unsubscribe|opt[-_]?out|preferences|privacy|terms|help|support|\.(png|jpe?g|gif|css|js)(\?|$)', re.I)
 SAME_SITE = ({'myworkdayjobs.com', 'myworkdaysite.com', 'workday.com'},)  # one company's domains, counted as one site
 SEEN = []  # messages that passed the filters in the last fetch: {from, subject, age_min, link}
@@ -117,14 +121,30 @@ def site_of(host):
     return base
 
 
+def _anchor_texts(text):
+    """{url: visible text} for the html links in an (unescaped) message."""
+    out = {}
+    for m in ANCHOR.finditer(text):
+        label = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', m.group(2))).strip()
+        out.setdefault(m.group(1).strip(), label)
+    return out
+
+
 def extract_links(raw, site):
     """(links, offsite_hosts) from a message's raw text/html: verification-looking URLs, unescaped, in order, deduped.
-    links are those on `site`'s own registrable domain; offsite_hosts the hosts of the others."""
+    A URL is verification-looking when the URL itself says so, or when it is an html link whose visible text is a
+    verify / confirm / continue-the-application button (some sites link through an opaque tracker on their own domain,
+    e.g. iCIMS 'Start Your Application' on tracking.icims.com). links are those on `site`'s own registrable domain;
+    offsite_hosts the hosts of the others."""
     import urllib.parse
     links, off = [], []
-    for m in URL.finditer(html.unescape(raw or '')):
+    text = html.unescape(raw or '')
+    labels = _anchor_texts(text)
+    for m in URL.finditer(text):
         u = m.group(0).rstrip('.,;:!\'"')
-        if not LINK.search(u) or NOT_VERIFY.search(u.split('?')[0]):
+        if NOT_VERIFY.search(u.split('?')[0]):
+            continue
+        if not (LINK.search(u) or ACTION_TEXT.search(labels.get(u, ''))):
             continue
         host = (urllib.parse.urlsplit(u).hostname or '').lower()
         if not host:

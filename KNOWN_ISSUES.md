@@ -74,6 +74,13 @@ Result: 01:52Z 5 APPLIED (TAIT, Teradata, Tektronix, Danaher, Symbotic), 0 FAILE
 - Re-queued 7 graduation blocks the range now meets (GCM Grosvenor, Tesla, Palantir, Qualcomm, Cadence x2, ServiceNow); backup `attempted_jobs.txt.bak-20261121T043234Z`. Blocks the range still cannot meet (graduate by 2026 or Spring 2027, Master's only, completed degree, class standing, U.S. school) stay.
 - Axon re-queued with the new 'other countries: not authorized' profile line.
 
+## A9. Missing-info blocks, 2026-11-20 to 11-25 (reviewed 2026-11-25)
+
+- **Owner facts added** to `applicant_profile.txt` (SAT/ACT never taken, 4-month internships, 0 co-op terms left, GPA 87%, family government employment No, denied facility access No, basic requirements Yes, AI/biometric consent Yes, drug-test consent Yes) and two rule fixes in application_prompt.md ('Other, please specify' and referral follow-ups). See UI_EDGE_CASES.md.
+- **Re-queued 2026-11-25** (reapply.py, 14): SpaceX x2, Etched, Tesla (steering chassis), Thales, Ciena (embedded co-op), apexanalytix, Ameren, ServiceNow, SharkNinja, SharkNinja France, Altera (Toronto), Palantir (Year at Palantir), Snowflake (database). Their BLOCKED attempts are audited; the open ones below are not.
+- **Still open, owner decisions:** Melaleuca (tobacco use, prior termination, supervisor and pay history, school-work impact); Mesirow (MSRB political-contribution questions); Insmed ('able to commute 5 days a week' to Bridgewater NJ); SAP iXp (SAP Program Code; required 'former SAP user ID'); Vivacity (US ZIP and County on a U.S.-only address form); Lifeway (church and ministry questions; probably leave); Copart (required online assessment); True Rx (professional reference, still TODO).
+- **Cover letter files:** owner wants it as a future item, see FUTURE_WORK.md.
+
 ## B. Things to check by hand
 
 6. **Rivian/VW application was submitted.** Nobody reviewed the answers it gave. Check the confirmation email.

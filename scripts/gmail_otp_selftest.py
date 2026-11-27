@@ -34,6 +34,14 @@ LINK_CASES = [
     ('link on another site refused', 'Verify: https://evil.example.org/verify?t=1', 'jobs.acme.com', [], ['evil.example.org']),
     ('unsubscribe and images ignored', 'https://careers.acme.com/unsubscribe?token=1 https://careers.acme.com/img/verify.png',
      'careers.acme.com', [], []),
+    ('opaque same-site tracker with an action button (iCIMS)',
+     '<img src="https://garmin.icims.com/icims2/servlet/icims2?module=x&amp;hashed=1"> <a href="https://tracking.icims.com/f/a/1jl4BR~~/AAIB5hA~/tVxE"'
+     ' style="x"><span>Start Your Application</span></a> <img src="https://tracking.icims.com/q/cyq~~/AAIB/Ebq">',
+     'careers-garmin.icims.com', ['https://tracking.icims.com/f/a/1jl4BR~~/AAIB5hA~/tVxE'], []),
+    ('opaque link without an action label ignored', '<a href="https://careers.acme.com/x/7f3a">Our benefits</a>',
+     'careers.acme.com', [], []),
+    ('action label on another site refused', '<a href="https://click.mailer.net/a/9">Confirm your email</a>',
+     'careers.acme.com', [], ['click.mailer.net']),
     ('look-alike domain refused', 'https://acme.com.verify-login.net/activate', 'careers.acme.com', [], ['acme.com.verify-login.net']),
 ]
 for name, raw, site, want, want_off in LINK_CASES:
