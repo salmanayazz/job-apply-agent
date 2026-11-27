@@ -1,7 +1,9 @@
+.env
 data/
-secrets/
+secrets/*
+!secrets/*.example
+professional-portfolio/
 __pycache__/
 *.pyc
-professional-portfolio/
 .venv/
 debug_images/

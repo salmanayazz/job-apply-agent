@@ -1,6 +1,9 @@
 {
   "permissions": {
     "deny": [
+      "Read(./secrets/**)",
+      "Edit(./secrets/**)",
+      "Bash(*secrets/*)",
       "Read(./scripts/secrets/**)",
       "Edit(./scripts/secrets/**)",
       "Bash(*scripts/secrets*)",

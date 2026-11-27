@@ -1,9 +1,9 @@
 """Core of the review UI: rounds (one per run log) and the attempts in them. Standard library only.
 
 Everything (CLI, HTTP API, web page) goes through this module. The attempts themselves are written by the run
-(scripts/attempt.py: one folder per attempt in ~/run_logs/applications/); this module only reads them, plus the
-review fields (verdict, notes, audited), manual posting captures and fetches, reapply requests (scripts/reapply.py),
-and listings the owner applied to by hand (scripts/manual.py).
+(scripts/tracking/attempt.py: one folder per attempt in ~/run_logs/applications/); this module only reads them, plus the
+review fields (verdict, notes, audited), manual posting captures and fetches, reapply requests (scripts/tracking/reapply.py),
+and listings the owner applied to by hand (scripts/tracking/manual.py).
 """
 import email
 import email.policy
@@ -18,8 +18,8 @@ import time
 import base64
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SCRIPTS = os.path.join(os.path.dirname(HERE), 'scripts')
-sys.path.insert(0, SCRIPTS)
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'scripts'))
+import config  # noqa: E402,F401  (the scripts/ subfolders on sys.path, .env read)
 import attempt  # noqa: E402
 import answers  # noqa: E402
 import reapply  # noqa: E402
@@ -215,7 +215,7 @@ def set_audit(aid, audited=True, by='owner', note=None):
 
 
 def mark_manual(aid=None, url='', company='', role='', location='', note=''):
-    """The owner applied by hand: record it so no run applies again, with the job details (scripts/manual.py).
+    """The owner applied by hand: record it so no run applies again, with the job details (scripts/tracking/manual.py).
     With aid, the listing of that attempt. Returns the new attempt."""
     if aid:
         _load(aid)
@@ -374,7 +374,7 @@ def mhtml_to_html(mhtml_bytes):
 
 
 def snapshot(aid, html_file=None, tab=None, navigate=True, url=None):
-    """Save the job posting of attempt `aid` from an HTML/MHTML file, or from the agent browser (scripts/page_capture.py)."""
+    """Save the job posting of attempt `aid` from an HTML/MHTML file, or from the agent browser (scripts/browser_interaction/page_capture.py)."""
     m = _load(aid)
     if html_file:
         with open(os.path.expanduser(html_file), 'rb') as f:
@@ -391,7 +391,7 @@ def snapshot(aid, html_file=None, tab=None, navigate=True, url=None):
     os.close(fd)
     try:
         argv = ['--out', out, '--tab', str(tab if tab is not None else 0)] + (['--url', target] if navigate and target else [])
-        code, msg = browser.dispatch('page_capture', argv)  # runs in the browser daemon (scripts/page_capture.py)
+        code, msg = browser.dispatch('page_capture', argv)  # runs in the browser daemon (scripts/browser_interaction/page_capture.py)
         if code != 0:
             raise Err('capture from the agent browser failed: %s' % msg.strip()[-300:])
         with open(out, encoding='utf-8') as f:

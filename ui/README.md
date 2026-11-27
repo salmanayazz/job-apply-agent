@@ -9,15 +9,15 @@ Standard library only; nothing to install.
 
 ## Where the data comes from
 The run writes it; this UI only reads it, plus the review fields and reapply requests.
-- `~/run_logs/applications/<id>/` (env `JOB_APPS_RECORDS`), one folder per attempt, written by `scripts/attempt.py`:
+- `~/run_logs/applications/<id>/` (env `JOB_APPS_RECORDS`), one folder per attempt, written by `scripts/tracking/attempt.py`:
   `meta.json`, `posting.html` + `posting.txt` (the agent's `attempt.py posting`), `resume.pdf` (copied from the upload the
   answers log names when the outcome is recorded). `<id>` = `<start, compact ISO>_<12 hex of sha1(url key)>`.
   - `budget.py start --listing URL --name "Company - role" --run-log FILE` creates it.
   - `record.py write` (any status but PENDING) finishes it. A listing that was never started (a prescreen skip) gets a
     folder of its own at that point.
 - `~/run_logs/answers/*.jsonl`: the answers (`meta.answers_file` points to one).
-- `scripts/data/reapply.jsonl`: reapply requests (`scripts/reapply.py`).
-- Applied by hand: `scripts/manual.py` (see below) writes the records and an attempt folder of its own (run `manual`).
+- `data/reapply.jsonl`: reapply requests (`scripts/tracking/reapply.py`).
+- Applied by hand: `scripts/tracking/manual.py` (see below) writes the records and an attempt folder of its own (run `manual`).
 - Older run logs are imported on start and once a minute after that (`review.py import`). Their attempts have the
   status and reason, and the answers when an answers file matches. They have no posting or resume, because nothing
   kept them then.
@@ -42,7 +42,7 @@ only" hides the rest. It is separate from the verdict (Good / Bad = was the appl
 ## Applied by hand
 For a job you applied to yourself (a CAPTCHA listing the bot sent you as MANUAL, or one it never saw). Either press
 **I applied by hand** on an attempt (uses its listing, keys and saved posting), or **+ Applied by hand** with the job URL
-(Look up fills company, role and location from the page; fix them if needed). `scripts/manual.py` then:
+(Look up fills company, role and location from the page; fix them if needed). `scripts/tracking/manual.py` then:
 - writes APPLIED to `attempted_jobs.txt` and `applied_jobs.txt` (reason "applied by hand by the owner"; no metrics event),
   so runs skip it by URL key, and `screen_queue.py` also by role key (company|title|location) when the bot finds the same
   job under another link. The Jobright link is the best URL to give: it is the URL key the bot sees.
@@ -94,7 +94,7 @@ Web UI element ids: `search`, `totals`, `show-skipped`, `only-unaudited`, `manua
 
 Environment: `JOB_APPS_RECORDS`, `JOB_APPS_RUN_LOGS`, `JOB_APPS_ANSWERS`, `JOB_APPS_DATA_DIR` (shared with `scripts/`),
 `JOB_APPS_UI_DATA` (the old UI's state, merged in once).
-Test: `python3 ui/selftest.py` and `python3 scripts/manual_selftest.py`.
+Test: `python3 ui/selftest.py` and `python3 scripts/tracking/manual_selftest.py`.
 
 ## Hosted on the VM
 The UI runs as the systemd user service `job-apps-ui` (lingering is on, so it starts at boot without a login):
