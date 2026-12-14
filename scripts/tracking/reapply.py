@@ -13,42 +13,25 @@ The listing's next final record (record.py write, any status but PENDING) marks 
 one new try. Kept in data/reapply.jsonl, one event per line, under the records lock.
 """
 import argparse
-import datetime
 import json
 import os
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # scripts/
 import config  # noqa: E402  (every scripts/ subfolder on sys.path, .env read)
+import jsonfile  # noqa: E402
 
 DATA = os.environ.get('JOB_APPS_DATA_DIR') or config.DATA_DIR
 PATH = os.path.join(DATA, 'reapply.jsonl')
-
-
-def now():
-    return datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
 def ukey(u):
     return (u or '').strip().lower().split('#')[0].split('?')[0].rstrip('/')
 
 
-def _events():
-    out = []
-    try:
-        for line in open(PATH, encoding='utf-8', errors='ignore'):
-            try:
-                out.append(json.loads(line))
-            except ValueError:
-                pass
-    except FileNotFoundError:
-        pass
-    return out
-
-
 def state():
     """url key -> newest request (the add event, plus 'state': pending|cancelled|done and done/cancel details)."""
     by = {}
-    for e in _events():
+    for e in jsonfile.read_jsonl(PATH):
         k = e.get('url_key')
         if not k:
             continue
@@ -92,7 +75,7 @@ def add(url_key, role_key, company, title, location='', country='', listing_url=
     if not country:
         import attempt
         country = attempt.country_of(location) if location else 'US'
-    ev = {'ts': now(), 'event': 'add', 'url_key': k, 'role_key': role_key, 'company': company, 'title': title,
+    ev = {'ts': jsonfile.utc_now(), 'event': 'add', 'url_key': k, 'role_key': role_key, 'company': company, 'title': title,
           'location': location, 'country': country.upper(), 'listing_url': listing_url or k, 'note': note,
           'from_attempt': from_attempt}
     _append(ev, locked)
@@ -103,7 +86,7 @@ def cancel(url_key, locked=False):
     k = ukey(url_key)
     if k not in pending():
         return False
-    _append({'ts': now(), 'event': 'cancel', 'url_key': k}, locked)
+    _append({'ts': jsonfile.utc_now(), 'event': 'cancel', 'url_key': k}, locked)
     return True
 
 
@@ -112,7 +95,7 @@ def done(url_key, attempt_id='', locked=False):
     try:
         k = ukey(url_key)
         if k in pending():
-            _append({'ts': now(), 'event': 'done', 'url_key': k, 'attempt': attempt_id or ''}, locked)
+            _append({'ts': jsonfile.utc_now(), 'event': 'done', 'url_key': k, 'attempt': attempt_id or ''}, locked)
             return True
     except Exception:
         pass

@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""The tools the pipeline's agents can call. Plain functions: Pydantic AI reads each docstring as the tool's description.
+
+  shell(cmd, timeout)        run a shell command in the repo (guarded, output trimmed)
+  view_image(path)           look at a PNG or JPEG file
+  screen_shot()              screenshot of the VNC desktop
+  screen_click(x, y)         click at desktop pixel x, y
+  screen_key(keys)           press a key or combination (xdotool names, e.g. Return, ctrl+a)
+  screen_type(text)          type text where the focus is
+
+The desktop tools need xdotool and ImageMagick (`import`) and act on config.DISPLAY. Per-role sets are in TOOLSETS.
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # scripts/
+import config  # noqa: E402  (every scripts/ subfolder on sys.path, .env read)
+config.use_venv()
+
+MAX_OUT = 6000   # characters kept from a command's output: the start and the end
+MAX_IMAGE = 8 * 1024 * 1024
+# Commands that must never run, and anything that names the secrets folder or the files that hold keys.
+BLACKLIST = ('sudo', 'mkfs', 'shutdown', 'reboot', 'poweroff', 'dd if=', 'rm -rf /')
+SECRET_RX = re.compile(r'(^|[\s/\\\'"=:~])(scripts[/\\])?secrets([/\\\s\'"]|$)|job_host\.env|llm_keys\.env|(^|[\s/\\\'"=])\.env(\s|$|[\'"])', re.I)
+
+
+def guard(cmd):
+    """None when the command may run, else the reason it is refused."""
+    low = (cmd or '').lower()
+    for b in BLACKLIST:
+        if b in low:
+            return 'refused: the command contains %r' % b
+    if SECRET_RX.search(cmd or ''):
+        return 'refused: the secrets folder and key files are off limits'
+    return None
+
+
+def trim(text, limit=MAX_OUT):
+    if len(text) <= limit:
+        return text
+    h = limit // 2
+    return '%s\n... [%d characters cut] ...\n%s' % (text[:h], len(text) - limit, text[-h:])
+
+
+def run_shell(cmd, timeout=120, allow=None):
+    """Run cmd with bash in the repo; returns the output and the exit code. allow: a regex the command must match."""
+    why = guard(cmd) or (None if allow is None or (re.match(allow, cmd.strip()) and not re.search(r'[;&|<>`$\n]', cmd))
+                         else 'refused: this shell runs only one plain command of the form ' + allow)
+    if why:
+        return why
+    timeout = max(1, min(int(timeout or 120), 900))
+    env = dict(os.environ, DISPLAY=config.DISPLAY)
+    try:
+        p = subprocess.run(['bash', '-c', cmd], cwd=config.REPO, capture_output=True, text=True, timeout=timeout, env=env,
+                           errors='replace')
+    except subprocess.TimeoutExpired as e:
+        out = e.stdout or ''
+        out = out if isinstance(out, str) else out.decode(errors='replace')
+        return trim(out) + '\n[timed out after %ds]' % timeout
+    except FileNotFoundError:
+        return 'error: bash is not available here'
+    return trim((p.stdout or '') + (('\n[stderr]\n' + p.stderr) if p.stderr.strip() else '')) + '\n[exit %d]' % p.returncode
+
+
+def shell(cmd: str, timeout: int = 120) -> str:
+    """Run a shell command (bash, in the job-apps folder) and return its output and exit code. Each call is a fresh
+    shell, so set variables and `cd` inside the same command. timeout is in seconds (default 120, at most 900)."""
+    return run_shell(cmd, timeout)
+
+
+def restricted_shell(allow, what):
+    """A shell tool that only runs commands matching the regex `allow` (`what` says in words which)."""
+    def shell(cmd: str, timeout: int = 60) -> str:
+        return run_shell(cmd, timeout, allow)
+    shell.__doc__ = 'Run a shell command and return its output and exit code. Only %s is allowed.' % what
+    return shell
+
+
+def image_result(data, media_type, note):
+    """Return an image to the model. It goes in a separate user message, not in the tool result, because some
+    providers reject images inside tool results."""
+    from pydantic_ai import BinaryContent, ToolReturn
+    return ToolReturn(return_value=note, content=[BinaryContent(data=data, media_type=media_type)])
+
+
+def view_image(path: str):
+    """Look at an image file (PNG or JPEG), for example a screenshot saved by cdp_act.py shot."""
+    why = guard(path)
+    if why:
+        return why
+    p = os.path.expanduser(path)
+    if not os.path.isfile(p):
+        return 'error: no such file: %s' % path
+    if os.path.getsize(p) > MAX_IMAGE:
+        return 'error: the image is larger than %d MB' % (MAX_IMAGE // 1048576)
+    ext = os.path.splitext(p)[1].lower()
+    if ext not in ('.png', '.jpg', '.jpeg'):
+        return 'error: only PNG and JPEG files can be viewed'
+    with open(p, 'rb') as f:
+        return image_result(f.read(), 'image/png' if ext == '.png' else 'image/jpeg', 'image attached: %s' % os.path.basename(p))
+
+
+def _xdo(*args):
+    exe = shutil.which('xdotool')
+    if not exe:
+        return 'error: xdotool is not installed (sudo apt install xdotool)'
+    p = subprocess.run([exe] + [str(a) for a in args], capture_output=True, text=True, timeout=30,
+                       env=dict(os.environ, DISPLAY=config.DISPLAY))
+    return 'ok' if p.returncode == 0 else 'error: ' + (p.stderr or p.stdout).strip()[-200:]
+
+
+def screen_shot():
+    """Screenshot of the whole VNC desktop (the browser and any dialog over it)."""
+    exe = shutil.which('import')
+    if not exe:
+        return 'error: ImageMagick is not installed (sudo apt install imagemagick)'
+    os.makedirs(config.SCRATCH, exist_ok=True)
+    out = os.path.join(config.SCRATCH, 'screen_%d.png' % int(time.time() * 1000))
+    p = subprocess.run([exe, '-window', 'root', out], capture_output=True, text=True, timeout=30,
+                       env=dict(os.environ, DISPLAY=config.DISPLAY))
+    if p.returncode or not os.path.exists(out):
+        return 'error: screenshot failed: ' + p.stderr.strip()[-200:]
+    try:
+        with open(out, 'rb') as f:
+            return image_result(f.read(), 'image/png', 'screenshot attached')
+    finally:
+        os.remove(out)
+
+
+def screen_click(x: int, y: int) -> str:
+    """Left-click at pixel x, y of the desktop screenshot."""
+    return _xdo('mousemove', int(x), int(y), 'click', 1)
+
+
+def screen_key(keys: str) -> str:
+    """Press a key or combination, in xdotool names: Return, Escape, Tab, ctrl+a, alt+Left."""
+    return _xdo('key', keys)
+
+
+def screen_type(text: str) -> str:
+    """Type text at the current focus (use screen_click first to focus a field)."""
+    return _xdo('type', '--delay', 30, '--', text)
+
+
+SCREEN = (screen_shot, screen_click, screen_key, screen_type)
+TOOLSETS = {
+    'screener': lambda: [restricted_shell(r'(python3?|\S*python\S*)\s+\S*resume_variant\.py\s+pick(\s|$)', 'resume_variant.py pick')],
+    'tailor': lambda: [shell],
+    'applicant': lambda: [shell, view_image, *SCREEN],
+}
+
+
+def tools_for(role):
+    return TOOLSETS[role]()

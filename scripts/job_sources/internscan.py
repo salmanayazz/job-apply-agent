@@ -86,7 +86,7 @@ def post(content):
     if not HOOK:
         raise SystemExit("set INTERNSCAN_WEBHOOK (a Discord webhook URL) in secrets/job_host.env")
     req = urllib.request.Request(HOOK, data=json.dumps({"content": content}).encode(),
-                                 headers={"Content-Type": "application/json", "User-Agent": "Hermes-Cron/1.0"})
+                                 headers={"Content-Type": "application/json", "User-Agent": "job-apps/1.0"})
     for _ in range(3):
         try:
             urllib.request.urlopen(req, timeout=30).read()

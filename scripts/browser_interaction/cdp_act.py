@@ -290,6 +290,82 @@ SEGS_JS = r"""(e, k) => { let g = e.parentElement;
       return {vals: ins.map(x => x.value || ''), focused: ins.indexOf(act())}; } }
   return {vals: [], focused: -1}; }"""
 EXAMPLE = {'Month': '05', 'Day': '01', 'Year': '2028'}
+# Mark an element for a locator (evaluate_handle(...).as_element() is not reliable here): data-cdp-pick=1 on box k.
+BOX_JS = r"""(e, k) => { document.querySelectorAll('[data-cdp-pick]').forEach(x => x.removeAttribute('data-cdp-pick'));
+  let g = e.parentElement;
+  for (let i = 0; i < 5 && g; i++, g = g.parentElement) { const ins = [...g.querySelectorAll('input:not([type=hidden])')];
+    if (ins.length >= 2 && ins.length <= 3 && ins.includes(e)) { ins[k].setAttribute('data-cdp-pick', '1'); return true; } }
+  return false; }"""
+
+
+MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November',
+          'December']
+ICON_JS = r"""(e) => { document.querySelectorAll('[data-cdp-pick]').forEach(x => x.removeAttribute('data-cdp-pick'));
+  let g = e.parentElement;  // the calendar button of this date: in the nearest ancestor that has one
+  for (let i = 0; i < 5 && g; i++, g = g.parentElement) {
+    const ic = g.querySelector('[data-automation-id=dateIcon]'); if (ic) { ic.setAttribute('data-cdp-pick', '1'); return true; } }
+  return false; }"""
+PICKER_YEAR_JS = r"""() => { const l = [...document.querySelectorAll('[data-automation-id=monthPickerSpinnerLabel]')].find(x => x.offsetParent);
+  return l ? l.textContent.trim() : null; }"""
+
+
+def pick_month(p, tg, segs):
+    """Workday Month/Year dates: the typed boxes show the date, but Workday's form keeps it empty ('The field From is
+    required' on save) until the date is chosen in its calendar. So after typing, open the calendar (the dateIcon in
+    the same group), move to the typed year and click the typed month. Returns a note, or '' when this is not such a
+    widget (then the caller leaves the group with Tab as before)."""
+    if [s['name'] for s in segs] != ['Month', 'Year']:
+        return ''
+    try:
+        if not tg.el.evaluate(ICON_JS):
+            return ''
+    except browser.PWError:
+        return ''
+    vals = tg.el.evaluate(SEGS_JS, None)['vals']
+    try:
+        month, year = int(re.sub(r'\D', '', vals[0]) or 0), re.sub(r'\D', '', vals[1])
+    except (IndexError, ValueError):
+        return ''
+    if not 1 <= month <= 12 or len(year) != 4:
+        return ''
+    tg.el.owner_frame().locator('[data-cdp-pick]').first.click(force=True, timeout=CLICK_MS)
+    shown = None
+    for _ in range(40):  # open, then step the year spinner toward the typed year
+        time.sleep(0.25)
+        shown = p.evaluate(PICKER_YEAR_JS)
+        if not shown or not shown.isdigit():
+            continue
+        if shown == year:
+            break
+        side = 'Left' if int(shown) > int(year) else 'Right'
+        p.locator('[data-automation-id=monthPicker%sSpinner]:visible' % side).first.click(timeout=CLICK_MS)
+    if shown != year:
+        p.keyboard.press('Escape')
+        metrics.log('type', False, why='date_picker', label='', got=shown or '')
+        return 'the Workday calendar did not open on %s (it showed %s); the typed date may not count, check for a required error after saving' % (year, shown)
+    # tiles Jan..Dec in order; the label text differs on the tile already marked as selected, so pick by place
+    tile = p.locator('[data-automation-id=monthPickerTile]:visible').nth(month - 1)
+    tile.click(timeout=CLICK_MS)
+    time.sleep(0.4)
+    return 'also chose %s %s in the Workday calendar, which is what makes Workday count the date' % (MONTHS[month - 1], year)
+
+
+def focus_box(p, tg, k):
+    """Put focus in box k with a real mouse click at the box's place, as a person does (Workday draws a display
+    element over each box, dateSection<Month|Year>-display, that takes the click and hands focus to the box).
+    Falls back to script focus when the click lands elsewhere."""
+    try:
+        if tg.el.evaluate(BOX_JS, k):
+            box = tg.el.owner_frame().locator('[data-cdp-pick]').first
+            box.scroll_into_view_if_needed(timeout=CLICK_MS)
+            box.click(force=True, timeout=CLICK_MS)  # force: the display element on top is meant to get the click
+            time.sleep(0.15)
+            r = tg.el.evaluate(SEGS_JS, None)
+            if r['focused'] == k:
+                return r
+    except browser.PWError:
+        pass
+    return tg.el.evaluate(SEGS_JS, k)
 
 
 def type_date(p, tg, value, date, args):
@@ -310,7 +386,7 @@ def type_date(p, tg, value, date, args):
                            'or one box\'s digits; got %d digits' % (len(segs), names, sum(s['len'] for s in segs),
                                                                    ''.join(EXAMPLE[s['name']] for s in segs), len(digits)))
     for k, want in plan:
-        r = tg.el.evaluate(SEGS_JS, k)
+        r = focus_box(p, tg, k)
         if r['focused'] != k:  # the widget sent focus elsewhere (usually to the first empty box): fill boxes in order
             metrics.log('type', False, why='date_focus_moved', label=args.label or '', box=segs[k]['name'])
             raise RuntimeError('this is a date in boxes (%s); the widget would not let %s take focus (it went to %s), so it stopped there. '
@@ -321,9 +397,13 @@ def type_date(p, tg, value, date, args):
         p.keyboard.press('Backspace')
         p.keyboard.type(want, delay=60)
         time.sleep(0.2)
-    p.keyboard.press('Tab')  # leave the group so the widget validates and saves it
-    time.sleep(0.4)
+    picked = pick_month(p, tg, segs)
+    if not picked:
+        p.keyboard.press('Tab')  # leave the group so the widget validates and saves it
+        time.sleep(0.4)
     vals = tg.el.evaluate(SEGS_JS, None)['vals']
+    if picked:
+        print('note: %s' % picked)
     bad = [(segs[k]['name'], want, vals[k] if k < len(vals) else '') for k, want in plan
            if k >= len(vals) or re.sub(r'\D', '', vals[k]).lstrip('0') != want.lstrip('0')]
     print('date field (%s): boxes now %s' % (names, ', '.join('%s=%r' % (sg['name'], v) for sg, v in zip(segs, vals))))
@@ -443,6 +523,9 @@ def cmd_type(sess, args):
             metrics.log('type', False, why='focus_elsewhere', focus=foc, label=args.label or '')
             raise RuntimeError('focus is on a different element (%s), not the target; nothing typed. An open dropdown or popup is probably stealing focus: press Escape (cdp_act.py key Escape), click the target again, or for an address/city autocomplete type then pick the suggestion' % foc)
         p.keyboard.insert_text(value)
+        if tg.el.evaluate("e => /^dateSection/.test(e.getAttribute('data-automation-id') || '')"):
+            p.keyboard.press('Tab')  # a lone Workday date box (Year only) counts its value only once focus leaves it
+            time.sleep(0.3)
     elif args.clear:
         p.keyboard.press('Tab')  # many forms save a field when it loses focus
         time.sleep(0.3)

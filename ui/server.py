@@ -94,11 +94,27 @@ class H(BaseHTTPRequestHandler):
                     return self.send(200, f.read(), 'text/html; charset=utf-8')
             if path == '/api/sources':
                 return self.send(200, store.job_sources())
+            if path == '/api/settings':
+                return self.send(200, store.settings())
+            if path == '/api/settings/models':
+                return self.send(200, store.models())
+            if path == '/api/pipeline':
+                return self.send(200, store.pipeline_status())
+            if path == '/api/agents':
+                return self.send(200, store.agents())
+            if path == '/api/agents/pipeline-log':
+                return self.send(200, store.pipeline_log(q.get('lines')))
+            m = re.fullmatch('/api/agents/([a-z]+)/([^/]+)', path)
+            if m:
+                return self.send(200, store.agent_events(m.group(1), m.group(2), q.get('after')))
+            if path == '/api/questions':
+                return self.send(200, store.open_questions(q.get('all') == '1'))
             if path == '/api/rounds':
                 return self.send(200, {'rounds': store.rounds(), 'totals': store.totals()})
             if path == '/api/attempts':
                 aud = {'yes': True, 'no': False}.get((q.get('audited') or '').lower())
-                return self.send(200, store.attempts(q.get('run'), q.get('q'), q.get('status'), aud))
+                ret = {'yes': True, 'no': False}.get((q.get('retried') or '').lower())
+                return self.send(200, store.attempts(q.get('run'), q.get('q'), q.get('status'), aud, ret))
             m = re.fullmatch('/api/attempts/' + AID, path)
             if m:
                 return self.send(200, store.get(m.group(1)))
@@ -158,6 +174,15 @@ class H(BaseHTTPRequestHandler):
                 if not isinstance(body.get('enabled'), bool):
                     raise store.Err('send {"enabled": true|false}')
                 return self.send(200, store.set_job_source(m.group(1), body['enabled']))
+            if path == '/api/settings':
+                return self.send(200, store.save_settings(body))
+            if path == '/api/settings/test':
+                return self.send(200, store.test_endpoint())
+            if path in ('/api/pipeline/pause', '/api/pipeline/resume'):
+                return self.send(200, store.set_paused(path.endswith('pause')))
+            m = re.fullmatch(r'/api/questions/([0-9a-f]{12})', path)
+            if m:
+                return self.send(200, store.answer_question(m.group(1), str(body.get('answer') or '')))
             if path == '/api/manual':
                 return self.send(200, store.mark_manual(None, *(str(body.get(k) or '') for k in ('url', 'company', 'role', 'location',
                                                                                                  'note'))))

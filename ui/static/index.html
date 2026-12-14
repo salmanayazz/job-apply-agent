@@ -36,6 +36,7 @@ label.opt{color:var(--mut);font-size:12px;display:flex;gap:4px;align-items:cente
 #status{margin-top:6px;display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap}
 #status .reason{flex:1;min-width:200px}
 #others{margin-top:4px;font-size:12px;color:var(--mut)}
+#tries table{width:auto;margin:2px 0}#tries td{padding:2px 10px 2px 0;border:0}
 #tabs{padding:8px 14px 0;display:flex;gap:4px;flex-wrap:wrap}
 #view{flex:1;margin:8px 14px;border:1px solid var(--bd);background:var(--card);border-radius:6px;min-height:0;overflow:auto}
 #view iframe{width:100%;height:100%;border:0;background:#fff;display:block}
@@ -71,6 +72,37 @@ dialog label{width:70px;color:var(--mut);font-size:12px}
 #src-list .src.off b{color:var(--mut);text-decoration:line-through}
 #s-msg{font-size:12px;min-height:16px;margin:8px 0}#s-msg.err{color:var(--FAILED)}
 dialog .btns{display:flex;gap:8px;justify-content:flex-end}
+.pipe-state{font-size:12px;color:var(--mut)}
+dialog.wide{width:min(860px,96vw);max-height:92vh;overflow:auto}
+.card{border:1px solid var(--bd);border-radius:8px;padding:10px 12px;margin-bottom:10px}
+.card h4{margin:0 0 8px;font-size:14px;text-transform:capitalize}
+.card .row label{width:80px}
+.card select{flex:1;font:inherit;padding:6px 8px;border:1px solid var(--bd);border-radius:6px;background:var(--bg);color:var(--fg)}
+.card .keyst{font-size:12px;white-space:nowrap}.card .keyst.ok{color:var(--APPLIED)}.card .keyst.no{color:var(--FAILED)}
+.probe{font-size:12px;margin-top:4px}.probe .ok{color:var(--APPLIED)}.probe .no{color:var(--FAILED)}
+#src-list .src .poll{margin-left:auto;display:flex;gap:4px;align-items:center;font-size:12px;color:var(--mut)}
+#src-list .src .poll input{width:64px;flex:none}
+.qitem{border:1px solid var(--bd);border-radius:8px;padding:10px 12px;margin-bottom:10px}
+.qitem .row{margin:8px 0 0}
+table.q td{font-size:12px}
+#st-msg,#qs-msg{font-size:12px;min-height:16px;margin:8px 0}#st-msg.err{color:var(--FAILED)}
+.dot{display:none;width:8px;height:8px;border-radius:50%;background:var(--APPLIED);margin-left:5px;animation:pulse 1.4s infinite}
+@keyframes pulse{50%{opacity:.3}}
+dialog.huge{width:min(1100px,97vw);max-height:94vh;overflow:auto}
+#lg-tabs{display:flex;gap:4px;flex-wrap:wrap;margin-bottom:8px}
+#lg-status{font-size:13px;margin-bottom:6px}
+#lg-runs{max-height:150px;overflow:auto;border:1px solid var(--bd);border-radius:6px;margin-bottom:8px}
+#lg-runs tr{cursor:pointer}#lg-runs tr.sel{background:color-mix(in srgb,var(--acc) 16%,transparent)}
+#lg-view{height:48vh;overflow:auto;border:1px solid var(--bd);border-radius:6px;padding:8px 10px;background:var(--bg)}
+#lg-view .ev{margin:0 0 7px;white-space:pre-wrap;word-break:break-word}
+#lg-view .t{color:var(--mut);font-size:11px;margin-right:6px}
+#lg-view code,#lg-view pre{font:12px/1.4 ui-monospace,Consolas,monospace}
+#lg-view pre{margin:4px 0 0;white-space:pre-wrap;word-break:break-word}
+#lg-view .call{border-left:3px solid var(--acc);padding-left:8px}
+#lg-view .res{color:var(--mut);padding-left:11px}
+#lg-view .say{border-left:3px solid var(--mut);padding-left:8px}
+#lg-view .fin{border-top:1px solid var(--bd);padding-top:6px;font-weight:600}
+#lg-pipe{height:60vh;overflow:auto;margin:0;border:1px solid var(--bd);border-radius:6px;padding:8px 10px;background:var(--bg);font:12px/1.4 ui-monospace,Consolas,monospace;white-space:pre-wrap}
 @media (max-width:800px){#body{flex-direction:column}#side{width:100%;height:40vh;border-right:0;border-bottom:1px solid var(--bd)}}
 </style></head><body>
 <div id="top">
@@ -79,7 +111,12 @@ dialog .btns{display:flex;gap:8px;justify-content:flex-end}
   <div id="totals" data-testid="totals"></div>
   <label class="opt"><input type="checkbox" id="show-skipped"> show prescreen skips</label>
   <label class="opt"><input type="checkbox" id="only-unaudited" data-testid="only-unaudited"> not audited only</label>
+  <label class="opt"><input type="checkbox" id="only-retried" data-testid="only-retried"> retried only</label>
   <button id="sources-open" data-testid="sources-open" title="Turn job sources on or off for the next runs">Sources</button>
+  <button id="queue-open" data-testid="queue-open" title="Listings waiting, being applied to, and done today">Queue</button>
+  <button id="questions-open" data-testid="questions-open" title="Facts the applicant needs from you">Questions</button>
+  <button id="logs-open" data-testid="logs-open" title="What each model is doing, live">Logs<span id="logs-dot" class="dot"></span></button>
+  <button id="settings-open" data-testid="settings-open" title="Which model each role uses, preferences, limits">Settings</button>
   <button id="manual-new" data-testid="manual-new" title="Record a job you applied to yourself, so the bot never applies to it">+ Applied by hand</button>
 </div>
 <dialog id="manual-dialog">
@@ -100,6 +137,41 @@ dialog .btns{display:flex;gap:8px;justify-content:flex-end}
   <div id="src-list"></div>
   <div id="s-msg"></div>
   <div class="btns"><button id="s-close">Close</button></div>
+</dialog>
+<dialog id="settings-dialog" class="wide">
+  <h3>Settings</h3>
+  <p>One provider serves every role; each role has its own model and effort. The key is stored on the server and never shown again.</p>
+  <div id="role-cards"></div>
+  <div class="card"><h4>Pipeline</h4>
+    <div class="row"><label for="p-prefs">Preferences</label><textarea id="p-prefs" rows="4" placeholder="What to avoid or prefer, in your own words (the screener reads this)"></textarea></div>
+    <div class="row"><label for="p-tz">Timezone</label><input id="p-tz" list="tz-list" placeholder="e.g. America/Vancouver" title="Decides what a day is: one company a day, the daily round, the digest"><datalist id="tz-list"></datalist><label for="p-digest" style="width:auto">Digest hour (local)</label><input id="p-digest" type="number" min="0" max="23"></div>
+    <div class="row"><span id="p-state" class="pipe-state"></span><button id="p-toggle"></button></div>
+  </div>
+  <div id="st-msg"></div>
+  <div class="btns"><button id="st-close">Close</button><button id="st-save" class="on">Save</button></div>
+</dialog>
+<dialog id="queue-dialog" class="wide">
+  <h3>Queue</h3>
+  <p id="q-summary"></p>
+  <div id="q-list"></div>
+  <div class="btns"><button id="q-toggle"></button><button id="q-refresh">Refresh</button><button id="q-close">Close</button></div>
+</dialog>
+<dialog id="questions-dialog" class="wide">
+  <h3>Questions</h3>
+  <p>The applicant stopped because the profile lacks a fact. Your answer is added to the profile and the listing is tried again.</p>
+  <div id="qs-list"></div>
+  <div id="qs-msg"></div>
+  <div class="btns"><button id="qs-close">Close</button></div>
+</dialog>
+<dialog id="logs-dialog" class="huge">
+  <h3>Agent logs</h3>
+  <p>What each model is doing: its text, the tools it calls and what they return. A run that is going updates every 3 seconds. Keys, codes and links are removed from the logs.</p>
+  <div id="lg-tabs"></div>
+  <div id="lg-status"></div>
+  <div id="lg-runs"></div>
+  <div id="lg-view" data-testid="lg-view"></div>
+  <pre id="lg-pipe" data-testid="lg-pipe" hidden></pre>
+  <div class="btns" style="margin-top:10px"><button id="lg-close">Close</button></div>
 </dialog>
 <div id="body">
   <div id="side" data-testid="rounds"></div>
@@ -129,7 +201,7 @@ dialog .btns{display:flex;gap:8px;justify-content:flex-end}
 <script>
 const GROUPS=['APPLIED','MANUAL','FAILED','UNCONFIRMED','BLOCKED','INELIGIBLE','SKIPPED','IN PROGRESS','OTHER'];
 const LABEL={APPLIED:'applied',MANUAL:'applied by hand',FAILED:'failed',UNCONFIRMED:'unconfirmed',BLOCKED:'blocked (missing info)',INELIGIBLE:'ineligible',SKIPPED:'skipped','IN PROGRESS':'in progress',OTHER:'other'};
-let rounds=[],all=[],cur=null,tab='desc',verdict='unreviewed',open=new Set(),q='',showSkipped=false,onlyUnaudited=false;
+let rounds=[],all=[],cur=null,tab='desc',verdict='unreviewed',open=new Set(),q='',showSkipped=false,onlyUnaudited=false,onlyRetried=false;
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const col=g=>`var(--${g.replace(' ','')})`;
@@ -151,10 +223,10 @@ async function load(){
   renderSide();
   if(!cur){const first=visible(all.filter(x=>x.run===(rounds[0]||{}).run))[0];if(first)select(first.id)}
 }
-const visible=list=>list.filter(a=>(showSkipped||q||a.group!=='SKIPPED')&&!(onlyUnaudited&&a.audited));
+const visible=list=>list.filter(a=>(showSkipped||q||a.group!=='SKIPPED')&&!(onlyUnaudited&&a.audited)&&!(onlyRetried&&!a.retried));
 function itemHtml(a,withRound){
   return `<div class="item${cur&&cur.id===a.id?' sel':''}" data-id="${a.id}" data-testid="attempt-${a.id}">
-    ${chip(a.group,a.group==='OTHER'?a.status:undefined)}${a.reapply?chip('IN PROGRESS','reapply queued'):''}
+    ${chip(a.group,a.group==='OTHER'?a.status:undefined)}${a.reapply?chip('IN PROGRESS','reapply queued'):''}${a.retried?'<span class="chip" style="color:var(--mut)" title="tried again with the retry model">retried</span>':''}
     <b>${a.audited?'<span class="chk" title="audited">✓</span>':''}${esc(a.company)||'(no company)'}</b><span class="m">${esc(a.role)}${a.location?' · '+esc(a.location):''}</span>
     <div class="m">${esc([withRound&&'round '+(a.run||'-'),a.minutes!=null&&a.minutes+' min',a.has_posting&&'posting saved',
       a.has_resume&&'resume saved',a.verdict!=='unreviewed'&&'reviewed: '+a.verdict].filter(Boolean).join(' · '))}</div></div>`;
@@ -184,14 +256,24 @@ async function select(id){
     link(cur.listing_url,'listing (aggregator)','listing-link')].filter(Boolean).join('')+
     `<span>${esc(cur.location||'')}${cur.country?' ('+esc(cur.country)+')':''} · started ${esc(when(cur.started))}${cur.minutes!=null?' · '+esc(cur.minutes)+' min':''} · round ${esc(cur.run||'-')}</span>`;
   const rp=cur.reapply;
-  $('status').innerHTML=`${chip(cur.group,cur.status)}<span class="reason">${esc(cur.reason||'')}</span>`+
+  $('status').innerHTML=`${chip(cur.group,cur.on_retry?cur.status+' · on retry':cur.status)}<span class="reason">${esc(cur.reason||'')}</span>`+
     (rp?`${chip('IN PROGRESS','reapply queued '+when(rp.ts))}<button id="cancel-reapply">Cancel reapply</button>`
        :`<button id="reapply" data-testid="reapply" ${cur.url_key&&cur.role_key?'':'disabled title="no listing URL or role key recorded"'}>Reapply</button>`)+
     (['APPLIED','MANUAL'].includes(cur.group)?'':`<button id="mark-manual" data-testid="mark-manual" title="You applied to this listing yourself: the bot will not apply to it">I applied by hand</button>`);
-  $('others').innerHTML=cur.other_attempts.length?'Other attempts at this listing: '+cur.other_attempts.map(o=>
-    `<a href="#" data-goto="${esc(o.id)}">${esc(when(o.started))} ${esc(o.status)}</a>`).join(' · '):'';
+  $('others').innerHTML=(cur.other_attempts.length?'Other attempts at this listing: '+cur.other_attempts.map(o=>
+    `<a href="#" data-goto="${esc(o.id)}">${esc(when(o.started))} ${esc(o.status)}</a>`).join(' · '):'')+
+    triesHtml()+
+    ((cur.agent_logs||[]).length?`<div>Agent logs: ${cur.agent_logs.map(l=>`<a href="#" data-log="${esc(l)}" data-testid="agent-log-link">${esc(l.split('/')[0])}</a>`).join(' · ')}</div>`:'');
   verdict=cur.verdict;$('notes').value=cur.notes||'';$('saved').textContent='';
   setVerdictUI();setAuditUI();renderSide();show();
+}
+function triesHtml(){
+  if(!(cur.tries||[]).length)return '';
+  return `<div id="tries" data-testid="tries"><b>Tries:</b><table>`+cur.tries.map(t=>{
+    const lg=t.agent_logs.find(l=>l.startsWith('applicant/'));
+    return `<tr data-testid="try-${t.try}"><td>Try ${t.try}</td><td>${esc(t.model||'?')}</td><td>${chip(t.group,t.status)}</td><td>${esc(t.reason)}</td>
+      <td>${lg?`<a href="#" data-log="${esc(lg)}" data-testid="agent-log-link">log</a>`:''}</td>
+      <td>${t.current?'(this one)':`<a href="#" data-goto="${esc(t.id)}">open</a>`}</td></tr>`}).join('')+`</table></div>`;
 }
 function answersHtml(a){
   if(!a)return '<div class="empty">No answers were recorded for this attempt (older runs, or it stopped before any form).</div>';
@@ -286,7 +368,10 @@ $('side').onclick=e=>{
   if(h){const r=h.dataset.run;open.has(r)?open.delete(r):open.add(r);renderSide();return}
   const i=e.target.closest('.item');if(i&&i.dataset.id)select(i.dataset.id);
 };
-$('others').onclick=e=>{const a=e.target.closest('[data-goto]');if(a){e.preventDefault();select(a.dataset.goto)}};
+$('others').onclick=e=>{
+  const a=e.target.closest('[data-goto]');if(a){e.preventDefault();select(a.dataset.goto);return}
+  const l=e.target.closest('[data-log]');if(l){e.preventDefault();const [role,id]=l.dataset.log.split('/');openLogs(role,id)}
+};
 $('status').onclick=async e=>{
   if(!cur)return;
   try{
@@ -309,6 +394,7 @@ let t=null;
 $('search').oninput=e=>{clearTimeout(t);t=setTimeout(()=>{q=e.target.value.trim();renderSide()},150)};
 $('show-skipped').onchange=e=>{showSkipped=e.target.checked;renderSide()};
 $('only-unaudited').onchange=e=>{onlyUnaudited=e.target.checked;renderSide()};
+$('only-retried').onchange=e=>{onlyRetried=e.target.checked;renderSide()};
 $('tabs').onclick=e=>{if(e.target.dataset.t){tab=e.target.dataset.t;show()}};
 $('verdict-success').onclick=()=>{verdict=verdict==='success'?'unreviewed':'success';setVerdictUI()};
 $('verdict-failure').onclick=()=>{verdict=verdict==='failure'?'unreviewed':'failure';setVerdictUI()};
@@ -321,19 +407,217 @@ $('save').onclick=async()=>{
 const sdlg=$('sources-dialog'),smsg=(t,err)=>{$('s-msg').textContent=t;$('s-msg').className=err?'err':''};
 async function loadSources(){
   const list=await api('/api/sources');
-  $('src-list').innerHTML=list.map(x=>`<label class="src${x.enabled?'':' off'}"><input type="checkbox" id="src-${esc(x.id)}" data-src="${esc(x.id)}"${x.enabled?' checked':''}>
-    <div><b>${esc(x.name)}</b><span>${esc(x.description)}${x.changed_at?` · changed ${esc(when(x.changed_at))}`:''}</span></div></label>`).join('');
+  const poll=(await api('/api/settings')).sources;const pm=Object.fromEntries(poll.map(s=>[s.id,s.poll_minutes]));
+  $('src-list').innerHTML=list.map(x=>`<div class="src${x.enabled?'':' off'}"><input type="checkbox" id="src-${esc(x.id)}" data-src="${esc(x.id)}"${x.enabled?' checked':''}>
+    <div><b>${esc(x.name)}</b><span>${esc(x.description)}${x.changed_at?` · changed ${esc(when(x.changed_at))}`:''}</span></div>
+    <span class="poll">every <input type="number" min="1" max="10080" id="poll-${esc(x.id)}" data-poll="${esc(x.id)}" value="${pm[x.id]||60}"> min</span></div>`).join('');
   const off=list.filter(x=>!x.enabled).length;
   $('sources-open').textContent=off?`Sources (${off} off)`:'Sources';
 }
 $('sources-open').onclick=async()=>{smsg('');try{await loadSources()}catch(err){smsg(err.message,true)}sdlg.showModal()};
 $('s-close').onclick=()=>sdlg.close();
 $('src-list').onchange=async e=>{
+  if(e.target.dataset.poll){try{await send('POST','/api/settings',{pipeline:{poll:{[e.target.dataset.poll]:e.target.value}}});smsg(`${e.target.dataset.poll} is read every ${e.target.value} minutes.`)}
+    catch(err){smsg('Could not save: '+err.message,true)}return}
   const id=e.target.dataset.src;if(!id)return;
   const on=e.target.checked;e.target.disabled=true;
   try{await send('POST','/api/sources/'+encodeURIComponent(id),{enabled:on});await loadSources();smsg(`${id} turned ${on?'on':'off'}.`)}
   catch(err){e.target.checked=!on;e.target.disabled=false;smsg('Could not save: '+err.message,true)}
 };
 loadSources().catch(()=>{});
+
+// ---- settings: which model each role uses ----
+try{$('tz-list').innerHTML=(Intl.supportedValuesOf?Intl.supportedValuesOf('timeZone'):[]).map(z=>`<option value="${z}">`).join('')}catch(e){}
+const stdlg=$('settings-dialog'),stmsg=(t,err)=>{$('st-msg').textContent=t;$('st-msg').className=err?'err':''};
+const opts=(list,cur)=>list.map(v=>`<option${v===cur?' selected':''}>${esc(v)}</option>`).join('');
+let cfg=null;
+let models=null;  // {ok, models, error} for the saved provider
+function providerCard(p){
+  return `<div class="card" id="provider-card"><h4>Provider</h4>
+    <div class="row"><label>Provider</label><select data-f="provider">${opts(cfg.providers,p.provider)}</select></div>
+    <div class="row"><label>Base URL</label><input data-f="base_url" value="${esc(p.base_url)}" placeholder="only for self-hosted or compatible endpoints"></div>
+    <div class="row"><label>API key</label><input data-f="api_key" type="password" autocomplete="off" placeholder="paste to set or replace">
+      <span class="keyst ${p.key_set?'ok':'no'}">${p.key_set?'key set':'no key'}</span></div>
+    <div class="row"><button data-act="test">Test</button><button data-act="reload" title="Reload the model list">Reload models</button></div>
+    <div class="probe" id="models-msg"></div><div class="probe" id="probe-out"></div></div>`}
+function modelField(r){
+  if(!models||!models.ok)return `<input data-f="model" value="${esc(r.model)}" placeholder="model name">`;
+  const list=models.models.includes(r.model)||!r.model?models.models:[r.model+' (not listed)'].concat(models.models);
+  return `<select data-f="model">${(r.model?'':'<option value="">(choose a model)</option>')+list.map(m=>{const v=m.replace(/ \(not listed\)$/,'');return `<option value="${esc(v)}"${v===r.model?' selected':''}>${esc(m)}</option>`}).join('')}</select>`}
+function retryModelField(model){
+  if(!models||!models.ok)return `<input data-rf="model" value="${esc(model)}" placeholder="(none)">`;
+  const list=models.models.includes(model)||!model?models.models:[model+' (not listed)'].concat(models.models);
+  return `<select data-rf="model"><option value="">(none)</option>${list.map(m=>{const v=m.replace(/ \(not listed\)$/,'');return `<option value="${esc(v)}"${v===model?' selected':''}>${esc(m)}</option>`}).join('')}</select>`}
+function retryRow(rt){
+  return `<div class="row" data-testid="retry-row"><span style="color:var(--mut);font-size:12px;white-space:nowrap">↳ Retry failures with</span>${retryModelField(rt.model)}
+    <select data-rf="effort" style="flex:0 0 100px" title="Retry effort">${opts(cfg.efforts,rt.effort)}</select>
+    <label class="opt" style="width:auto;white-space:nowrap"><input type="checkbox" data-rf="all"${rt.all?' checked':''}> retry every failure (not only model-caused)</label></div>`}
+function roleCard(n,r){
+  return `<div class="card" data-role="${n}"><h4>${n}</h4>
+    <div class="row">${modelField(r)}
+      <select data-f="effort" style="flex:0 0 100px" title="Effort">${opts(cfg.efforts,r.effort)}</select></div>${n==='applicant'?retryRow(cfg.retry):''}</div>`}
+async function loadModels(){
+  const box=$('models-msg');if(box)box.textContent='Loading models...';
+  try{models=await api('/api/settings/models')}catch(err){models={ok:false,models:[],error:err.message}}
+  $('role-cards').querySelectorAll('[data-role]').forEach(c=>{const n=c.dataset.role,f=c.querySelector('[data-f=model]');
+    const cur=f.value;f.outerHTML=modelField(Object.assign({},cfg.roles[n],{model:cur}))});
+  const rm=document.querySelector('[data-rf=model]');if(rm)rm.outerHTML=retryModelField(rm.value);
+  $('models-msg').innerHTML=models.ok?`${models.models.length} models available.`:`<span class="no">Could not list models: ${esc(models.error)}. Type the model name instead.</span>`;
+}
+async function loadSettings(){
+  cfg=await api('/api/settings');
+  $('role-cards').innerHTML=providerCard(cfg.provider)+Object.entries(cfg.roles).map(([n,r])=>roleCard(n,r)).join('');
+  const p=cfg.pipeline;$('p-prefs').value=p.preferences;$('p-tz').value=p.timezone||Intl.DateTimeFormat().resolvedOptions().timeZone||'';$('p-digest').value=p.digest_hour;
+  $('p-state').textContent=p.paused?'Paused: nothing is screened or applied to (sources are still read).':'Running.';
+  $('p-toggle').textContent=p.paused?'Resume':'Pause';
+  await loadModels();
+}
+$('settings-open').onclick=async()=>{stmsg('');try{await loadSettings()}catch(err){stmsg(err.message,true)}stdlg.showModal()};
+$('st-close').onclick=()=>stdlg.close();
+const fields=c=>{const o={};c.querySelectorAll('[data-f]').forEach(i=>{if(i.dataset.f!=='api_key'||i.value)o[i.dataset.f]=i.value});return o};
+// Save the provider (and, with all=true, roles and pipeline); refresh the key label, clear the key box.
+async function saveSettings(all){
+  const body={provider:fields($('provider-card'))};
+  if(all){const roles={};
+    document.querySelectorAll('#role-cards [data-role]').forEach(c=>{roles[c.dataset.role]=fields(c)});
+    body.roles=roles;const rt={};
+    document.querySelectorAll('#role-cards [data-rf]').forEach(i=>{rt[i.dataset.rf]=i.type==='checkbox'?i.checked:i.value});
+    body.retry=rt;body.pipeline={preferences:$('p-prefs').value,timezone:$('p-tz').value,digest_hour:$('p-digest').value}}
+  await send('POST','/api/settings',body);
+  const k=$('provider-card').querySelector('[data-f=api_key]');if(k)k.value='';
+  cfg=Object.assign({},cfg,{provider:(await api('/api/settings')).provider});
+  const st=$('provider-card').querySelector('.keyst');
+  st.className='keyst '+(cfg.provider.key_set?'ok':'no');st.textContent=cfg.provider.key_set?'key set':'no key';
+}
+$('st-save').onclick=async()=>{
+  try{await saveSettings(true);await loadSettings();stmsg('Saved.')}catch(err){stmsg('Could not save: '+err.message,true)}
+};
+$('role-cards').onclick=async e=>{
+  const act=e.target.dataset.act;if(!act)return;
+  const box=$('probe-out');
+  try{await saveSettings(act==='test')}catch(err){stmsg('Could not save: '+err.message,true);box.innerHTML=`<span class="no">Could not save: ${esc(err.message)}</span>`;return}
+  stmsg('');
+  if(act==='reload'){loadModels();return}
+  const m=(ok,t)=>`<span class="${ok?'ok':'no'}">${ok?'✓':'✗'} ${t}</span>`;
+  e.target.disabled=true;box.textContent='Testing (lists the models, then one tool call and one image per model)...';
+  try{const r=await send('POST','/api/settings/test',{});
+    let h=`<div>${m(r.endpoint.ok,'endpoint')} ${r.endpoint.ok?r.endpoint.models_count+' models listed':esc(r.endpoint.error)}</div>`;
+    for(const [n,x] of Object.entries(r.roles)){
+      h+=`<div><b>${esc(n)}</b> ${esc(x.model)}: ${m(x.tool_calling,'tool calling')} ${m(x.image_input,'image input')}`
+        +(n.startsWith('applicant')&&!(x.tool_calling&&x.image_input)?' <span class="no"><b>the applicant needs both</b></span>':'')+(x.error?` <span class="no">${esc(x.error)}</span>`:'')+'</div>'}
+    if(!Object.keys(r.roles).length)h+='<div class="no">No role has a model set.</div>';
+    box.innerHTML=h;
+  }catch(err){box.innerHTML=`<span class="no">${esc(err.message)}</span>`}
+  e.target.disabled=false;
+};
+async function togglePause(){try{const p=await api('/api/pipeline');await send('POST','/api/pipeline/'+(p.paused?'resume':'pause'));await loadQueue();if(stdlg.open)await loadSettings()}catch(err){alert('Error: '+err.message)}}
+$('p-toggle').onclick=togglePause;
+
+// ---- queue: live states from the pipeline database ----
+const qdlg=$('queue-dialog');
+async function loadQueue(){
+  const p=await api('/api/pipeline');const c=p.counts;
+  $('q-summary').textContent=`${p.paused?'PAUSED. ':''}${p.started_today} started today · `+Object.entries(c).map(([k,v])=>`${v} ${k}`).join(' · ');
+  $('q-toggle').textContent=p.paused?'Resume':'Pause';
+  $('q-list').innerHTML=`<table class="q"><tr><th>State</th><th>Company</th><th>Role</th><th>Source</th><th>Note</th></tr>`+
+    p.listings.map(x=>`<tr><td>${esc(x.state)}${x.reapply?' (reapply)':''}${x.retry?` ${chip('IN PROGRESS','retry')} ${esc(p.retry_model)}`:''}${x.status?' · '+esc(x.status):''}</td><td>${esc(x.company)}</td><td>${esc(x.title)}${x.location?' · '+esc(x.location):''}</td><td>${esc(x.source)}</td><td>${esc((x.reason||'').slice(0,140))}</td></tr>`).join('')+
+    `</table><div class="hint">Last read: ${Object.entries(p.collected).map(([k,v])=>`${esc(k)} ${v?esc(when(v)):'never'}`).join(' · ')}</div>`;
+  $('questions-open').textContent=p.open_questions?`Questions (${p.open_questions})`:'Questions';
+}
+$('queue-open').onclick=async()=>{try{await loadQueue()}catch(err){$('q-summary').textContent=err.message}qdlg.showModal()};
+$('q-close').onclick=()=>qdlg.close();$('q-refresh').onclick=()=>loadQueue().catch(()=>{});$('q-toggle').onclick=togglePause;
+
+// ---- questions: facts the applicant needs ----
+const qsdlg=$('questions-dialog');
+async function loadQuestions(){
+  const list=await api('/api/questions');
+  $('qs-list').innerHTML=list.length?list.map(q=>`<div class="qitem" data-qid="${esc(q.id)}"><b>${esc(q.company)}</b> · ${esc(q.title)}
+    <div>${esc(q.question)}</div><div class="hint">asked ${esc(when(q.asked_at))} · field: ${esc(q.field)}</div>
+    <div class="row"><textarea rows="2" data-answer placeholder="Your answer (added to the profile as a fact)"></textarea><button data-send>Answer</button></div></div>`).join(''):'<div class="hint">No open questions.</div>';
+  $('questions-open').textContent=list.length?`Questions (${list.length})`:'Questions';
+}
+$('questions-open').onclick=async()=>{$('qs-msg').textContent='';try{await loadQuestions()}catch(err){$('qs-msg').textContent=err.message}qsdlg.showModal()};
+$('qs-close').onclick=()=>qsdlg.close();
+$('qs-list').onclick=async e=>{
+  if(!e.target.dataset.send)return;const box=e.target.closest('.qitem'),a=box.querySelector('[data-answer]').value.trim();
+  if(!a){$('qs-msg').textContent='Type an answer first.';return}
+  e.target.disabled=true;
+  try{await send('POST','/api/questions/'+box.dataset.qid,{answer:a});$('qs-msg').textContent='Answered. The listing is queued again.';await loadQuestions()}
+  catch(err){$('qs-msg').textContent='Error: '+err.message;e.target.disabled=false}
+};
+
+// ---- logs: what each agent is doing ----
+const ldlg=$('logs-dialog'),LROLES=['screener','tailor','applicant'];
+let ag=null,lgTab='applicant',lgSel='',lgNext=0,lgDone=false,lgTimer=null,lgBusy=false;
+const dur=s=>s==null?'':s<90?Math.round(s)+' s':Math.round(s/60)+' min';
+const stuck=el=>el.scrollTop+el.clientHeight>=el.scrollHeight-40;  // true unless the owner scrolled up
+async function pollDot(){try{ag=await api('/api/agents');$('logs-dot').style.display=ag.running?'inline-block':'none'}catch(e){}}
+function renderLogTabs(){
+  $('lg-tabs').innerHTML=LROLES.concat('pipeline').map(r=>`<button data-lt="${r}" class="${r===lgTab?'on':''}">${r==='pipeline'?'Pipeline':r}${ag&&ag.roles[r]&&ag.roles[r].status==='running'?' <span class="dot" style="display:inline-block"></span>':''}</button>`).join('');
+}
+function renderLogHead(){
+  const r=ag&&ag.roles[lgTab];if(!r)return;
+  const l=r.last;
+  $('lg-status').innerHTML=r.status==='running'?`<b style="color:var(--APPLIED)">Running</b> ${esc(r.listing)} · ${dur(r.elapsed)} (started ${esc(when(r.since))})`
+    :r.status==='stale'?`<b class="warn">Stale</b> ${esc(r.listing)}: no output for over 20 minutes, the process may have died.`
+    :`<b>Idle</b>${l?` · last run ${esc(when(l.start))} ${esc(l.listing)}: ${l.state==='ok'?'ok'+(l.result?' ('+esc(l.result)+')':''):esc(l.state)} in ${dur(l.seconds)}`:' · no runs yet'}`;
+  $('lg-runs').innerHTML=r.runs.length?`<table><tr><th>Started</th><th>Listing</th><th>Model</th><th>Result</th><th>Time</th></tr>`+r.runs.map(x=>
+    `<tr data-lid="${esc(x.id)}" class="${x.id===lgSel?'sel':''}"><td>${esc(when(x.start))}</td><td>${esc(x.listing||'(no listing)')}</td><td>${esc(x.model||'')}</td><td>${x.state==='ok'?esc(x.result||'ok'):`<span class="${x.state==='error'?'req':''}">${esc(x.state)}</span>`}</td><td>${dur(x.seconds)}</td></tr>`).join('')+`</table>`:'<div class="hint">No runs yet.</div>';
+}
+function evHtml(e){
+  const t=`<span class="t">${esc((e.t||'').slice(11,19))}</span>`;
+  if(e.kind==='start')return `<div class="ev">${t}<b>${esc(e.role)}</b> on ${esc(e.model)} · ${esc(e.listing)}<details><summary>task</summary><pre>${esc(e.task)}</pre></details></div>`;
+  if(e.kind==='model_text')return `<div class="ev say">${t}${esc(e.text)}</div>`;
+  if(e.kind==='tool_call'){const a=e.args||{},k=Object.keys(a);
+    return `<div class="ev call">${t}<b>${esc(e.name)}</b> <code>${esc(k.length===1&&k[0]==='cmd'?a.cmd:JSON.stringify(a))}</code></div>`}
+  if(e.kind==='tool_result'){const s=String(e.text||''),first=s.split('\n')[0].slice(0,110);
+    return `<details class="ev res">${`<summary>${t}${esc(e.name)}: ${esc(first)}</summary>`}<pre>${esc(s)}</pre></details>`}
+  if(e.kind==='end')return `<div class="ev fin">${t}${e.ok?`<span style="color:var(--APPLIED)">finished</span>`:`<span class="req">failed: ${esc(e.error)}</span>`} · ${e.requests} requests · ${e.tool_calls} tool calls · ${dur(e.seconds)}`+
+    (e.output?`<pre style="font-weight:400">${esc(JSON.stringify(e.output,null,1))}</pre>`:'')+`</div>`;
+  return `<div class="ev"><span class="t">${esc(e.t||'')}</span>${esc(e.kind)}: ${esc(e.text||'')}</div>`;
+}
+async function pollEvents(){
+  if(!lgSel||lgDone||lgBusy)return;
+  lgBusy=true;
+  try{const r=await api(`/api/agents/${lgTab}/${encodeURIComponent(lgSel)}?after=${lgNext}`),v=$('lg-view'),down=stuck(v);
+    if(r.events.length){v.insertAdjacentHTML('beforeend',r.events.map(evHtml).join(''));if(down)v.scrollTop=v.scrollHeight}
+    lgNext=r.next;lgDone=r.done;
+  }catch(err){$('lg-view').innerHTML=`<div class="req">${esc(err.message)}</div>`;lgDone=true}
+  lgBusy=false;
+}
+async function pickRun(id){lgSel=id;lgNext=0;lgDone=false;$('lg-view').innerHTML='';renderLogHead();await pollEvents();$('lg-view').scrollTop=$('lg-view').scrollHeight}
+async function loadPipeLog(){
+  const v=$('lg-pipe');if(!v)return;
+  const down=stuck(v),j=await api('/api/agents/pipeline-log?lines=300');
+  v.textContent=j.lines.join('\n')||'(nothing logged yet)';if(down)v.scrollTop=v.scrollHeight;
+}
+async function showLogTab(tab,id){
+  lgTab=tab;lgSel='';lgDone=true;renderLogTabs();
+  if(tab==='pipeline'){
+    $('lg-status').textContent='The service\'s own lines: reading sources, screening, applying, blockers.';$('lg-runs').innerHTML='';
+    $('lg-view').hidden=true;$('lg-pipe').hidden=false;await loadPipeLog();$('lg-pipe').scrollTop=$('lg-pipe').scrollHeight;return;
+  }
+  $('lg-view').hidden=false;$('lg-pipe').hidden=true;
+  await pollDot();renderLogTabs();
+  const r=ag.roles[tab];renderLogHead();
+  const pick=id||(r.status==='running'?r.log:(r.runs[0]||{}).id);
+  if(pick)await pickRun(pick);else $('lg-view').innerHTML='<div class="hint">No runs yet.</div>';
+}
+async function openLogs(tab,id){
+  try{await showLogTab(tab||lgTab,id)}catch(err){$('lg-status').textContent=err.message}
+  if(!ldlg.open)ldlg.showModal();
+  clearInterval(lgTimer);
+  lgTimer=setInterval(async()=>{
+    if(!ldlg.open){clearInterval(lgTimer);return}
+    if(lgTab==='pipeline'){loadPipeLog().catch(()=>{});await pollDot();renderLogTabs();return}
+    await pollDot();renderLogTabs();renderLogHead();await pollEvents();
+  },3000);
+}
+$('logs-open').onclick=()=>openLogs();
+$('lg-close').onclick=()=>ldlg.close();
+$('lg-tabs').onclick=e=>{const t=e.target.closest('[data-lt]');if(t)showLogTab(t.dataset.lt).catch(()=>{})};
+$('lg-runs').onclick=e=>{const r=e.target.closest('[data-lid]');if(r)pickRun(r.dataset.lid)};
+pollDot();setInterval(pollDot,15000);
+api('/api/pipeline').then(p=>{if(p.open_questions)$('questions-open').textContent=`Questions (${p.open_questions})`}).catch(()=>{});
 load();
 </script></body></html>

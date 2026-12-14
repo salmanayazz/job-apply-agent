@@ -11,13 +11,12 @@ A source that is off is not run by collect.py (the one script a run uses to read
 old output file, and build_queue.py and screen_queue.py drop its rows, so a stale file cannot bring it back. Sources are on unless turned off. Kept in data/sources.json ({id: true|false});
 ids not in SOURCES are ignored.
 """
-import datetime
 import json
 import os
 import sys
-import tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # scripts/
 import config  # noqa: E402  (every scripts/ subfolder on sys.path, .env read)
+import jsonfile  # noqa: E402
 
 DATA = os.environ.get('JOB_APPS_DATA_DIR') or config.DATA_DIR
 PATH = os.path.join(DATA, 'sources.json')
@@ -39,12 +38,8 @@ class Err(Exception):
 
 
 def _saved():
-    try:
-        with open(PATH, encoding='utf-8') as f:
-            d = json.load(f)
-        return d.get('enabled', {}) if isinstance(d, dict) else {}
-    except (FileNotFoundError, ValueError):
-        return {}
+    d = jsonfile.read_json(PATH, {})
+    return d.get('enabled', {}) if isinstance(d, dict) else {}
 
 
 def enabled_map():
@@ -69,13 +64,9 @@ def set_enabled(sid, on):
     s = _saved()
     s[sid] = bool(on)
     ch = s.get('_changed') if isinstance(s.get('_changed'), dict) else {}
-    ch[sid] = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    ch[sid] = jsonfile.utc_now()
     s['_changed'] = ch
-    os.makedirs(DATA, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=DATA, prefix='.sources.')
-    with os.fdopen(fd, 'w', encoding='utf-8') as f:
-        json.dump({'enabled': s}, f, indent=1, sort_keys=True)
-    os.replace(tmp, PATH)
+    jsonfile.write_json_atomic(PATH, {'enabled': s})
     return next(x for x in all_sources() if x['id'] == sid)
 
 

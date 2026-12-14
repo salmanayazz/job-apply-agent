@@ -7,6 +7,9 @@ Usage: gmail_otp.py [-n N] [--max-age-min M] [--from SUBSTR] [--unseen] [--json]
   --from SUBSTR    only messages whose From header contains SUBSTR (case-insensitive)
   --wait S         if nothing matches at once, keep looking (every 4 s) and return as soon as a new matching email
                    arrives, or after S seconds (default 30; 0 = one look). So no sleep is needed before running it.
+  --prefix P       the page shows a prefix before the code box (such as 'V3844-'): return only the code sent with
+                   that prefix, digits only (type just those). Without it, a prefixed code is still found and printed
+                   with its prefix in the 'prefix' field.
   --unseen         only unread messages (reading uses BODY.PEEK, so nothing gets marked read either way)
 Config: secrets/gmail.env (KEY=VALUE lines; environment variables override it)
   GMAIL_ADDRESS        the account
@@ -50,6 +53,9 @@ NEAR = re.compile(KEY + r'[^0-9A-Za-z]{0,3}(?:[^\n]{0,40}?)(?:is|:|-|=|below|her
                   r'(\d{3}[- ]\d{3}|\d{4,8}|(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{6,8})(?![0-9A-Za-z])', re.I)
 AFTER = re.compile(r'(\d{3}[- ]\d{3}|\d{4,8})(?![0-9A-Za-z])\s*(?:is|as)\s+your\s[^\n]{0,40}?' + KEY, re.I)
 YEARISH = re.compile(r'^(19|20)\d\d$')
+# A code sent with a prefix the sign-in page already shows in front of its code box (IBM Security Verify: the page shows
+# 'V3844-' and the email 'V3844-123456'), so the box takes only the digits. The email often has no keyword near it.
+PREFIXED = re.compile(r'(?<![0-9A-Za-z-])([A-Z]{1,3}\d{2,6})\s?-\s?(\d{4,8})(?![0-9A-Za-z-])')
 
 
 def _decode(h):
@@ -78,6 +84,16 @@ def _text(msg):
     t = re.sub(r'(?is)<(script|style).*?</\1>', ' ', t)
     t = re.sub(r'(?i)<br\s*/?>|</(p|div|tr|li|h\d)>', '\n', t)
     return html.unescape(re.sub(r'<[^>]+>', ' ', t))
+
+
+def extract_prefixed(subject, body):
+    """[(prefix, code)] for codes written as <prefix>-<digits>, in order, deduped; code is the digits only."""
+    found = []
+    for text in (subject or '', body or ''):
+        for m in PREFIXED.finditer(text):
+            if (m.group(1), m.group(2)) not in found:
+                found.append((m.group(1), m.group(2)))
+    return found
 
 
 def extract_codes(subject, body):
@@ -158,7 +174,7 @@ def extract_links(raw, site):
     return links, off
 
 
-def fetch(n=10, max_age_min=None, sender=None, unseen=False, site=None):
+def fetch(n=10, max_age_min=None, sender=None, unseen=False, site=None, prefix=None):
     env = creds.load_env(os.path.join(creds.secrets_dir(), 'gmail.env'))
     addr = os.environ.get('GMAIL_ADDRESS') or env.get('GMAIL_ADDRESS')
     pw = os.environ.get('GMAIL_APP_PASSWORD') or env.get('GMAIL_APP_PASSWORD')
@@ -204,9 +220,17 @@ def fetch(n=10, max_age_min=None, sender=None, unseen=False, site=None):
                     LINKS.append({'link': u, 'host': (re.match(r'https?://([^/:?#]+)', u, re.I).group(1)).lower(),
                                   'age_min': None if age is None else round(age, 1), 'from': frm, 'subject': subj})
                 OFFSITE.extend(h for h in off if h not in OFFSITE)
-            for c in extract_codes(subj, body):
-                results.append({'code': c, 'age_min': None if age is None else round(age, 1),
-                                'from': frm, 'subject': subj})
+            pre = extract_prefixed(subj, body)
+            if prefix:  # only the code whose prefix the page shows (each Resend sends a new prefix)
+                pre = [(p, c) for p, c in pre if p.upper() == prefix.upper().rstrip('-').strip()]
+                found = [(p, c) for p, c in pre]
+            else:
+                found = pre or [('', c) for c in extract_codes(subj, body)]
+            for p, c in found:
+                r = {'code': c, 'age_min': None if age is None else round(age, 1), 'from': frm, 'subject': subj}
+                if p:
+                    r['prefix'] = p
+                results.append(r)
     finally:
         try:
             M.logout()
@@ -241,6 +265,8 @@ def main():
     ap.add_argument('--from', dest='sender')
     ap.add_argument('--unseen', action='store_true')
     ap.add_argument('--json', action='store_true')
+    ap.add_argument('--prefix', help='the code prefix the page shows before its code box (e.g. V3844-): only that code, '
+                    'digits only, is returned')
     ap.add_argument('--links', action='store_true', help='print verification links on --site instead of codes')
     ap.add_argument('--site', help='host of the application site (with --links)')
     ap.add_argument('--wait', type=float, default=30, help='if nothing is found at once, poll every %gs for up to this many seconds '
@@ -251,7 +277,7 @@ def main():
             ap.error('--links needs --site <host of the application page>')
         return links_main(a)
     t0 = time.time()
-    res = poll(lambda: fetch(a.n, a.max_age_min, a.sender, a.unseen), a.wait)
+    res = poll(lambda: fetch(a.n, a.max_age_min, a.sender, a.unseen, prefix=a.prefix), a.wait)
     links = [m for m in SEEN if m['link']]
     waited = round(time.time() - t0)
     why = '' if res else ('verification link only (no code)' if links else

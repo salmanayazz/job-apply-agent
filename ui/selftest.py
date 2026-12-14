@@ -11,7 +11,8 @@ import urllib.request
 tmp = tempfile.mkdtemp()
 for k, v in (('JOB_APPS_DATA_DIR', 'data'), ('JOB_APPS_UI_DATA', 'ui'), ('JOB_APPS_RECORDS', 'applications'),
              ('JOB_APPS_RUN_LOGS', 'run_logs'), ('JOB_APPS_ANSWERS', 'answers'), ('JOB_APPS_LISTING', 'current_listing.json'),
-             ('JOB_APPS_LOCK', 'lock'), ('JOB_APPS_EVENTS', 'events.jsonl')):
+             ('JOB_APPS_LOCK', 'lock'), ('JOB_APPS_EVENTS', 'events.jsonl'), ('JOB_APPS_SECRETS_DIR', 'keys'),
+             ('JOB_APPS_PORTFOLIO', 'portfolio')):
     os.environ[k] = os.path.join(tmp, v)
     os.makedirs(os.path.join(tmp, v), exist_ok=True) if '.' not in v and v != 'lock' else None
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -191,7 +192,8 @@ def call(method, path, body=None, ctype='application/json'):
 
 st, body, _ = call('GET', '/')
 check('GET / serves the page', st == 200 and b'id="search"' in body and b'reapply' in body and b'id="audited"' in body
-      and b'id="manual-new"' in body and b'id="sources-dialog"' in body)
+      and b'id="manual-new"' in body and b'id="sources-dialog"' in body
+      and b'id="settings-dialog"' in body and b'id="queue-dialog"' in body and b'id="questions-dialog"' in body)
 st, body, _ = call('GET', '/api/rounds')
 check('GET /api/rounds', st == 200 and len(json.loads(body)['rounds']) == 3 and json.loads(body)['totals']['total'] == 5)
 st, body, _ = call('GET', '/api/attempts?q=acme&run=2026-11-21T10-00-00Z')
@@ -250,6 +252,97 @@ st, body, _ = call('GET', '/attempts/%s/posting.html' % store.attempts(q='gamma'
 check('missing posting is a 404', st == 404)
 st, body, _ = call('GET', '/attempts/..%2f..%2fetc/posting.html')
 check('path tricks are a 404', st == 404)
+# ---- the pipeline: settings, queue, questions ----
+st, body, _ = call('GET', '/api/settings')
+d = json.loads(body)
+check('GET /api/settings: three roles, providers, sources with poll minutes', st == 200 and set(d['roles']) == {'screener', 'tailor', 'applicant'}
+      and 'anthropic' in d['providers'] and all('poll_minutes' in x for x in d['sources']) and d['pipeline']['paused'] is False, d)
+st, body, _ = call('POST', '/api/settings', {'provider': {'provider': 'openai-compatible', 'base_url': 'http://localhost:8000/v1',
+                                                    'api_key': 'sk-do-not-show-123'},
+                                              'roles': {'applicant': {'model': 'qwen', 'effort': 'high', 'key_name': 'old'}},
+                                              'pipeline': {'preferences': 'no defence', 'timezone': 'America/Vancouver', 'poll': {'discord': 15}}})
+d = json.loads(body)
+check('POST /api/settings saves a role and its key, and never echoes the key', st == 200 and d['roles']['applicant']['model'] == 'qwen'
+      and d['provider']['key_set'] is True and d['provider']['provider'] == 'openai-compatible' and b'sk-do-not-show-123' not in body, d)
+check('settings persist: preferences, timezone, poll minutes', d['pipeline']['preferences'] == 'no defence' and d['pipeline']['timezone'] == 'America/Vancouver'
+      and {x['id']: x['poll_minutes'] for x in d['sources']}['discord'] == 15)
+check('the key file holds the key', 'LLM_API_KEY=sk-do-not-show-123' in open(os.path.join(tmp, 'keys', 'llm_keys.env')).read())
+st, body, _ = call('POST', '/api/settings', {'provider': {'provider': 'nope'}})
+check('a bad provider is a 400', st == 400 and b'provider' in body, body)
+st, body, _ = call('POST', '/api/settings', {'retry': {'model': 'big', 'effort': 'high', 'all': True}})
+d = json.loads(body)
+check('POST /api/settings saves the retry model, effort and all', st == 200 and d['retry'] == {'model': 'big', 'effort': 'high', 'all': True}, d)
+st, body, _ = call('POST', '/api/settings', {'retry': {'effort': 'extreme'}})
+check('a bad retry effort is a 400', st == 400, body)
+# a retry pair: the first try FAILED, the retry APPLIED (both in round 2; no other test counts them)
+import attempt  # noqa: E402
+t1, t2 = attempt.make_id(A, '2026-11-21T12:00:00Z'), attempt.make_id(A, '2026-11-21T13:00:00Z')
+attempt.save(attempt.new_meta(t1, run='2026-11-21T10-00-00Z', company='Acme', role='SWE Intern', url_key=attempt.ukey(A), status='FAILED',
+                              reason='field would not fill', started='2026-11-21T12:00:00Z', model='small', next_attempt=t2, agent_logs=['applicant/x1'], **{'try': 1}))
+attempt.save(attempt.new_meta(t2, run='2026-11-21T10-00-00Z', company='Acme', role='SWE Intern', url_key=attempt.ukey(A), status='APPLIED',
+                              reason='confirmation seen', started='2026-11-21T13:00:00Z', model='big', previous_attempt=t1, agent_logs=['tailor/y', 'applicant/x2'], **{'try': 2}))
+st, body, _ = call('GET', '/api/attempts?retried=yes')
+check('GET /api/attempts?retried=yes lists only the pair', st == 200 and sorted(a['id'] for a in json.loads(body)) == sorted([t1, t2])
+      and all(a['retried'] for a in json.loads(body)), body)
+st, body, _ = call('GET', '/api/attempts?retried=no')
+check('GET /api/attempts?retried=no leaves the pair out', st == 200 and t1 not in body.decode() and t2 not in body.decode() and len(json.loads(body)) > 0)
+check('the summary says which attempt is the retry', {a['id']: a['on_retry'] for a in store.attempts(retried=True)} == {t1: False, t2: True})
+for me in (t1, t2):
+    st, body, _ = call('GET', '/api/attempts/' + me)
+    d = json.loads(body)
+    check('attempt detail has both tries (%s)' % ('retry' if me == t2 else 'first'), st == 200 and [t['id'] for t in d['tries']] == [t1, t2]
+          and [t['model'] for t in d['tries']] == ['small', 'big'] and [t['group'] for t in d['tries']] == ['FAILED', 'APPLIED']
+          and [t['current'] for t in d['tries']] == [me == t1, me == t2] and d['tries'][1]['agent_logs'] == ['tailor/y', 'applicant/x2']
+          and d['tries'][0]['reason'] == 'field would not fill' and d['on_retry'] == (me == t2), d.get('tries'))
+check('an attempt outside a pair has no tries', store.get(applied['id'])['tries'] == [] and not store.get(applied['id'])['on_retry'])
+check('the page has the retried filter and the tries block', b'id="only-retried"' in call('GET', '/')[1] and b'data-testid="tries"' in call('GET', '/')[1])
+import llm  # noqa: E402
+_lm, _sp = llm.list_models, store.subprocess.run
+llm.list_models = lambda: {'ok': True, 'models': ['qwen', 'other'], 'error': ''}
+st, body, _ = call('GET', '/api/settings/models')
+check('GET /api/settings/models lists the saved provider\'s models', st == 200 and json.loads(body)['models'] == ['qwen', 'other'], body)
+report = {'endpoint': {'ok': True, 'models_count': 2, 'error': ''},
+          'roles': {'applicant': {'model': 'qwen', 'tool_calling': True, 'image_input': False, 'error': 'image: nope'}}}
+
+
+class _P:
+    stdout, stderr = 'noise\n' + json.dumps(report) + '\n', ''
+
+
+store.subprocess.run = lambda *a, **k: _P()
+st, body, _ = call('POST', '/api/settings/test', {})
+check('POST /api/settings/test returns the endpoint and per-role results', st == 200 and json.loads(body) == report, body)
+_P.stdout, _P.stderr = '', 'Traceback\nboom'
+st, body, _ = call('POST', '/api/settings/test', {})
+check('a crashed test reports the error', st == 200 and json.loads(body)['endpoint']['ok'] is False and 'boom' in json.loads(body)['endpoint']['error'], body)
+llm.list_models, store.subprocess.run = _lm, _sp
+st, body, _ = call('POST', '/api/settings/test/applicant', {})
+check('the per-role test route is gone', st == 404, body)
+st, body, _ = call('GET', '/api/pipeline')
+d = json.loads(body)
+check('GET /api/pipeline: counts and today', st == 200 and d['counts']['queued'] == 0 and d['paused'] is False, d)
+st, body, _ = call('POST', '/api/pipeline/pause', {})
+check('POST /api/pipeline/pause', st == 200 and json.loads(body)['paused'] is True)
+st, body, _ = call('POST', '/api/pipeline/resume', {})
+check('POST /api/pipeline/resume', st == 200 and json.loads(body)['paused'] is False)
+import questions  # noqa: E402
+import reapply  # noqa: E402
+os.makedirs(os.path.join(tmp, 'portfolio'), exist_ok=True)
+questions.ask('att1', dict(company='Acme', title='SWE Intern', location='Toronto, ON', country='CANADA', url=A, uk=A, rk='acme|swe intern|toronto on'),
+              'Hours per week')
+st, body, _ = call('GET', '/api/questions')
+qs = json.loads(body)
+check('GET /api/questions lists open questions', st == 200 and len(qs) == 1 and qs[0]['field'] == 'Hours per week')
+st, body, _ = call('POST', '/api/questions/' + qs[0]['id'], {'answer': ''})
+check('an empty answer is a 400', st == 400)
+st, body, _ = call('POST', '/api/questions/' + qs[0]['id'], {'answer': 'up to 40'})
+check('POST /api/questions/<id> answers it', st == 200 and json.loads(body)['answer'] == 'up to 40')
+check('the answer is in the profile and the listing is queued again', 'A: up to 40' in open(os.path.join(tmp, 'portfolio', 'applicant_profile.txt')).read()
+      and A.lower() in reapply.pending() and json.loads(call('GET', '/api/questions')[1]) == [])
+import subprocess  # noqa: E402
+cli = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'review.py'), 'settings'], capture_output=True,
+                     text=True, env=dict(os.environ))
+check('review.py settings prints the settings without keys', cli.returncode == 0 and '"applicant"' in cli.stdout and 'sk-do-not-show' not in cli.stdout, cli.stderr)
 for addr, ok in (('127.0.0.1', True), ('192.168.1.20', True), ('10.0.0.5', True), ('172.20.1.1', True), ('100.101.2.3', True),
                  ('fd00::1', True), ('::ffff:192.168.1.2', True), ('8.8.8.8', False), ('172.32.0.1', False), ('2001:4860::1', False)):
     check('private client %s -> %s' % (addr, ok), server.private_client(addr) == ok)
@@ -269,6 +362,29 @@ try:
     check('a foreign Host header gets 403', False)
 except urllib.error.HTTPError as e:
     check('a foreign Host header gets 403', e.code == 403)
+
+# agent logs: status, runs, incremental events, pipeline log, no path traversal
+import agent_log  # noqa: E402
+rl = agent_log.RunLog('tailor', 'Company: Acme\nRole: SWE Intern\nURL key: https://x.test/1', 'test-model')
+rl.event('model_text', text='thinking')
+st, body, _ = call('GET', '/api/agents')
+d = json.loads(body)
+check('GET /api/agents: a running role and its run', st == 200 and d['running'] and d['roles']['tailor']['status'] == 'running'
+      and d['roles']['tailor']['runs'][0]['listing'] == 'Acme - SWE Intern' and d['roles']['screener']['status'] == 'idle', d)
+st, body, _ = call('GET', '/api/agents/tailor/' + rl.id + '?after=1')
+e = json.loads(body)
+check('GET /api/agents/<role>/<id>?after=N returns only newer events', st == 200 and [x['kind'] for x in e['events']] == ['model_text']
+      and e['next'] == 2 and not e['done'], e)
+rl.end(type('R', (), {'output': None, 'error': 'boom', 'requests': 1, 'tool_calls': 0, 'seconds': 1.0})())
+st, body, _ = call('GET', '/api/agents/tailor/' + rl.id + '?after=2')
+check('the end event marks the log done', st == 200 and json.loads(body)['done'], body)
+agent_log.append_pipeline('2026-12-01T00:00:00Z collect simplify: exit 0')
+st, body, _ = call('GET', '/api/agents/pipeline-log?lines=5')
+check('GET /api/agents/pipeline-log', st == 200 and json.loads(body)['lines'][-1].endswith('exit 0'), body)
+for bad in ('/api/agents/tailor/..%2f..%2fcurrent', '/api/agents/tailor/../current', '/api/agents/tailor/current.json',
+            '/api/agents/nobody/' + rl.id, '/api/agents/tailor/' + rl.id + '?after=x'):
+    st, body, _ = call('GET', bad)
+    check('bad agent log request refused: ' + bad, st in (400, 404), st)
 srv.shutdown()
 print('FAILED %d' % fails if fails else 'ALL OK')
 sys.exit(1 if fails else 0)

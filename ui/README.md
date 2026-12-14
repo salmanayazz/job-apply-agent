@@ -1,6 +1,6 @@
 # Application review UI
 
-Browse every **round** (one parent run = one run log `~/run_logs/<ISO>.jsonl`) with its counts, open any listing it
+Browse every **round** (one day of the pipeline = one run log `~/run_logs/<UTC instant of local midnight>.jsonl`, e.g. `2026-12-13T08-00-00Z` for Vancouver; the day follows the Timezone setting) with its counts, open any listing it
 touched, and see what was applied to: the employer's job posting and its description, the exact resume PDF uploaded,
 every answer on every form page, and the outcome with its debug detail. Search by company, role or location across all
 rounds, leave a verdict and notes, tick **Audited**, press **Reapply** to have the next run try a listing once more, and
@@ -77,6 +77,16 @@ python3 ui/review.py snapshot <id> --html-file page.html|page.mhtml
 python3 ui/review.py attach-resume <id> --file path.pdf
 python3 ui/review.py sources                                    # the job sources, each with enabled true|false
 python3 ui/review.py source <id> on|off                         # turn one on or off for the next runs
+python3 ui/review.py settings                                   # LLM provider, role and pipeline settings (the API key is never shown)
+python3 ui/review.py set-provider [--provider P] [--base-url U] [--api-key-stdin]  # the one provider (and key) all roles use
+python3 ui/review.py set-role <screener|tailor|applicant> [--model M] [--effort E]
+python3 ui/review.py set-pipeline [--preferences T] [--digest-hour H] [--timezone ZONE] [--poll SOURCE=MINUTES ...]
+python3 ui/review.py models                                     # the model ids the provider offers
+python3 ui/review.py test-endpoint                              # list the models, then one tool call + one image per distinct role model
+python3 ui/review.py pipeline | pause | resume                  # queue states and today's count; stop or start screening and applying
+python3 ui/review.py questions [--all]  |  answer <id> "text"   # facts the applicant asked for; the answer goes into the profile
+python3 ui/review.py agents                                       # each agent's status (running, idle, stale) and recent runs
+python3 ui/review.py agent-log <role> [id] [--follow]           # print a run log (newest by default); --follow waits while it runs (plain text)
 python3 ui/review.py import                                     # bring older run logs in now
 python3 ui/review.py serve [--port 8765] [--host 0.0.0.0 [--open]] [--allow-host NAME]  # web UI; 0.0.0.0 = private network, --open = any address
 ```
@@ -85,10 +95,20 @@ python3 ui/review.py serve [--port 8765] [--host 0.0.0.0 [--open]] [--allow-host
 Only private-network clients are served (loopback, 10/8, 172.16/12, 192.168/16, link-local, IPv6 ULA, 100.64/10 VPNs),
 and the Host header must be an IP address, localhost, or this machine's host name (blocks DNS rebinding); others get 403, with the Host and client address it saw. To reach it by a DNS name of your own, pass `--allow-host NAME` (repeatable; `.example.lan` accepts every name under that domain, `*` any name, which gives up the DNS-rebinding guard). `--open` drops both checks, so any client and any DNS name works.
 There is no login: anyone on the private network can read the applications and set verdicts or reapply requests.
-- `GET /api/rounds` → `{rounds, totals}`; `GET /api/attempts[?run=&q=&status=&audited=yes|no]`; `GET /api/attempts/<id>`
+- `GET /api/rounds` → `{rounds, totals}`; `GET /api/attempts[?run=&q=&status=&audited=yes|no&retried=yes|no]`; `GET /api/attempts/<id>` (an attempt that is
+  one half of a retry has `tries`: both tries, first first, each `{try, id, model, status, group, reason, agent_logs, current}`; `on_retry` is true for the second)
 - `POST /api/attempts/<id>` `{"verdict", "notes"}`; `POST /api/attempts/<id>/audit` `{"audited", "by", "note"}`;
   `POST|DELETE /api/attempts/<id>/reapply`; `POST /api/refresh`
 - `GET /api/sources` → `[{id, name, description, enabled, changed_at}]`; `POST /api/sources/<id>` `{"enabled": true|false}`
+- `GET /api/settings` → `{provider: {provider, base_url, key_set}, roles: {screener|tailor|applicant: {model, effort}}, retry: {model, effort, all}, pipeline: {preferences, poll, paused,
+  digest_hour (local), timezone}, providers, efforts, sources: [... poll_minutes]}`; `POST /api/settings` `{provider: {provider, base_url, api_key?}, roles: {<role>: {model, effort}}, retry: {model, effort, all}, pipeline: {...}}`
+  (an API key is write-only: it is stored in the secrets folder and never returned); `GET /api/settings/models` → `{ok, models, error}` (the saved provider's model ids); `POST /api/settings/test` → `{endpoint: {ok, models_count, error}, roles: {<role>: {model, tool_calling, image_input, error}}}` (each distinct model probed once)
+- `GET /api/pipeline` → queue counts per state, the listings in flight and done today, last read per source, open question count;
+  `POST /api/pipeline/pause`, `POST /api/pipeline/resume`
+- `GET /api/agents` → `{running, roles: {screener|tailor|applicant: {status: running|idle|stale, since, listing, elapsed, log, last_end, last_ok,
+  last, runs: [newest 50: {id, start, listing, model, state, seconds, result}]}}}`; `GET /api/agents/<role>/<log id>[?after=N]` → `{events, next, done}` (poll with
+  `after=next`); `GET /api/agents/pipeline-log[?lines=200]` → `{lines}`. Log ids are checked, so nothing outside the log folder is read.
+- `GET /api/questions[?all=1]`; `POST /api/questions/<id>` `{"answer"}` (adds a Q/A pair to the applicant profile and queues the listing again)
 - `POST /api/attempts/<id>/manual` `{"note"}`; `POST /api/manual` `{"url", "company", "role", "location", "note"}`;
   `POST /api/lookup` `{"url"}` (job details, records nothing); `POST /api/attempts/<id>/fetch-posting` `{"url"?}`.
   The server fetches only http(s) hosts that resolve to public addresses.
@@ -96,7 +116,18 @@ There is no login: anyone on the private network can read the applications and s
   site), `GET /attempts/<id>/posting.txt`, `GET /attempts/<id>/resume.pdf`; add `?download=1` to save the file
 - Every POST/DELETE needs `Content-Type: application/json`, so another web page cannot send one.
 
-Web UI element ids: `search`, `totals`, `sources-open` (dialog `sources-dialog`: `src-list`, a checkbox `src-<id>` per source), `show-skipped`, `only-unaudited`, `manual-new` (dialog `manual-dialog`: `m-url`,
+**Retries.** In Settings, the applicant card has a line "Retry failures with" (model, effort, and "retry every failure (not only model-caused)";
+"(none)" turns retries off; `Test` also probes the retry model as "applicant retry"). A listing whose first try failed in a way a stronger model could fix
+is tried once more on that model (README, Retries); the two tries are two attempts. Each shows a **Tries** block under its title (try number, model,
+status, reason, a log link and a link to the other try), the retry's status chip reads "<STATUS> · on retry", and the list marks both with "retried".
+The "retried only" checkbox (id `only-retried`, CLI `review.py list --retried yes`) shows only those. A retry waiting in the Queue dialog has a "retry" badge and the retry model.
+
+The **Logs** button (dot while an agent runs) opens a dialog with a tab per role and a Pipeline tab: the role's status, its recent runs,
+and the chosen run's transcript (model text, tool calls, collapsible results, the end summary). A run that is going refreshes every 3 s and follows
+the end unless you scroll up. An attempt that has logs shows links to them under its title. Logs live in `~/run_logs/agent_logs/<role>/` (newest 300 kept per role,
+secrets removed); `pipeline.log` there is rotated at 2 MB (`scripts/agent/agent_log.py`).
+
+Web UI element ids: `logs-open`, `lg-view`, `agent-log-link`, `search`, `totals`, `sources-open` (dialog `sources-dialog`: `src-list`, a checkbox `src-<id>` and a poll-minutes box `poll-<id>` per source), `settings-open` (dialog `settings-dialog`: `role-cards`, `p-prefs`, `p-tz`, `p-digest`, `p-toggle`, `st-save`), `queue-open` (dialog `queue-dialog`), `questions-open` (dialog `questions-dialog`), `show-skipped`, `only-unaudited`, `only-retried`, `tries`, `manual-new` (dialog `manual-dialog`: `m-url`,
 `m-lookup`, `m-company`, `m-role`, `m-location`, `m-note`, `m-save`), `audited`, `mark-manual`, `fetch-posting`,
 `download-posting`, `download-text`, `tab-desc`, `tab-posting`, `tab-resume`, `tab-answers`,
 `tab-debug`, `reapply`, `cancel-reapply`, `verdict-success`, `verdict-failure`, `notes`, `save`, `posting-link`,

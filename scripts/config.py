@@ -22,7 +22,7 @@ import sys
 SCRIPTS = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(SCRIPTS)
 # The script folders, in the order a bare module name is looked up.
-GROUPS = ('browser_interaction', 'auth', 'tracking', 'job_sources', 'resume')
+GROUPS = ('browser_interaction', 'auth', 'tracking', 'job_sources', 'resume', 'agent')
 for _g in reversed(GROUPS):
     _p = os.path.join(SCRIPTS, _g)
     if _p not in sys.path:

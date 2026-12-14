@@ -226,6 +226,24 @@ def decide(row, jr, html, grad):
     return 'OK', gd or ''
 
 
+def screen_row(row, grad=None):
+    """Run the rules on one queue row (Jobright rows are fetched, others pass): (verdict, reason)."""
+    if row['source'] == 'reapply':  # the owner chose to retry it: never screened out
+        return 'OK', 'reapply requested by the owner'
+    jr, html = fetch_jobright(row['url'])
+    return decide(row, jr, html, grad if grad is not None else resume_grad())
+
+
+def record_ineligible(row, reason, run_log=''):
+    """Write the INELIGIBLE (attempts 2) record of a prescreen skip. Returns '' or the error text."""
+    cmd = [sys.executable, config.script('record.py'), 'write', 'INELIGIBLE', '--url-key', row['url'],
+           '--role-key', row['rk'], '--attempts', '2', '--reason', 'prescreen ' + reason]
+    if run_log:
+        cmd += ['--run-log', run_log, '--listing', '%s - %s' % (row['company'], row['title'])]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    return (r.stdout + r.stderr).strip()[-200:] if r.returncode else ''
+
+
 def cmd_screen(a):
     grad = resume_grad()
     if not grad:
@@ -236,24 +254,16 @@ def cmd_screen(a):
     for row in read_queue(a.queue):
         if done_already(row, by_url, roles):
             continue
-        if row['source'] == 'reapply':  # the owner chose to retry it: never screened out
-            print('OK\t%d\t%s\t%s\t%s' % (row['idx'], row['company'][:30], row['title'][:60], 'reapply requested by the owner'))
-            continue
-        jr, html = fetch_jobright(row['url'])
-        verdict, reason = decide(row, jr, html, grad)
+        verdict, reason = screen_row(row, grad)
         print('%s\t%d\t%s\t%s\t%s' % (verdict, row['idx'], row['company'][:30], row['title'][:60], reason))
         if verdict != 'SKIP':
             continue
         skipped.append((row, reason))
         if a.dry_run:
             continue
-        cmd = [sys.executable, config.script('record.py'), 'write', 'INELIGIBLE', '--url-key', row['url'],
-               '--role-key', row['rk'], '--attempts', '2', '--reason', 'prescreen ' + reason]
-        if a.run_log:
-            cmd += ['--run-log', a.run_log, '--listing', '%s - %s' % (row['company'], row['title'])]
-        r = subprocess.run(cmd, capture_output=True, text=True)
-        if r.returncode:
-            print('  record failed: ' + (r.stdout + r.stderr).strip()[-200:])
+        err = record_ineligible(row, reason, a.run_log)
+        if err:
+            print('  record failed: ' + err)
     print('\nscreened: %d skipped%s' % (len(skipped), ' (dry run, nothing recorded)' if a.dry_run else ''))
 
 

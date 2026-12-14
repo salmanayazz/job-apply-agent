@@ -8,9 +8,11 @@ and listings the owner applied to by hand (scripts/tracking/manual.py).
 import email
 import email.policy
 import html
+import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -21,10 +23,15 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'scripts'))
 import config  # noqa: E402,F401  (the scripts/ subfolders on sys.path, .env read)
 import attempt  # noqa: E402
+import agent_log  # noqa: E402  (what each agent is doing, from its run log)
 import answers  # noqa: E402
 import reapply  # noqa: E402
 import manual  # noqa: E402
 import sources  # noqa: E402
+import llm  # noqa: E402  (model listing; pydantic-ai is only imported when a model is built)
+import llm_settings  # noqa: E402  (which LLM each role uses, the pipeline settings)
+import pipeline  # noqa: E402  (the queue database)
+import questions  # noqa: E402  (questions the applicant asked the owner)
 
 VERDICTS = ('unreviewed', 'success', 'failure')
 AUDITORS = ('owner', 'claude')
@@ -74,11 +81,18 @@ SUMMARY = ('id', 'run', 'company', 'role', 'location', 'country', 'status', 'rea
            'verdict', 'url_key', 'audited', 'audited_by', 'manual')
 
 
+def is_retried(m):
+    """True for either attempt of a retry pair (the first try, and the retry that followed it)."""
+    return bool(m.get('previous_attempt') or m.get('next_attempt'))
+
+
 def _summary(m, pend):
     s = {k: m.get(k) for k in SUMMARY}
     s['group'] = group(m)
     s['audited'] = bool(m.get('audited'))
     s['manual'] = bool(m.get('manual'))
+    s['retried'] = is_retried(m)
+    s['on_retry'] = m.get('try') == 2
     s['reapply'] = 'pending' if m.get('url_key') in pend else None
     s.update(_files(m))
     return s
@@ -93,8 +107,8 @@ def _when(m):
     return m.get('finished') or m.get('started') or ''
 
 
-def attempts(run=None, q=None, status=None, audited=None):
-    """audited: None = all, True = only audited, False = only not audited."""
+def attempts(run=None, q=None, status=None, audited=None, retried=None):
+    """audited: None = all, True = only audited, False = only not audited. retried: the same, for retry pairs."""
     pend = reapply.pending()
     words = (q or '').lower().split()
     out = []
@@ -104,6 +118,8 @@ def attempts(run=None, q=None, status=None, audited=None):
         if status and group(m) != status.upper():
             continue
         if audited is not None and bool(m.get('audited')) != audited:
+            continue
+        if retried is not None and is_retried(m) != retried:
             continue
         hay = ' '.join(str(m.get(k) or '') for k in ('company', 'role', 'location')).lower()
         if any(w not in hay for w in words):
@@ -163,6 +179,17 @@ def _load(aid):
     return m
 
 
+def _tries(m):
+    """Both tries of a retry pair, first try first ([] for an attempt that is not part of one)."""
+    first = (attempt.load(m['previous_attempt']) if m.get('previous_attempt') else None) or m
+    second = (attempt.load(first['next_attempt']) if first.get('next_attempt') else None) or (m if first is not m else None)
+    if second is None:
+        return []
+    return [{'try': i + 1, 'id': t['id'], 'model': t.get('model') or '', 'status': t.get('status'), 'group': group(t),
+             'reason': t.get('reason') or '', 'agent_logs': t.get('agent_logs') or [], 'current': t['id'] == m['id']}
+            for i, t in enumerate((first, second))]
+
+
 def get(aid, text=True):
     m = _load(aid)
     m.update(_files(m))
@@ -177,6 +204,8 @@ def get(aid, text=True):
     m['other_attempts'] = [{k: o.get(k) for k in ('id', 'run', 'status', 'started')} | {'group': group(o)}
                            for o in sorted(attempt.all_meta(), key=_when)
                            if o['id'] != aid and o.get('url_key') and o.get('url_key') == m.get('url_key')]
+    m['on_retry'] = m.get('try') == 2
+    m['tries'] = _tries(m)
     if text:
         p = os.path.join(_dir(aid), 'posting.txt')
         m['posting_text'] = open(p, encoding='utf-8', errors='replace').read() if os.path.exists(p) else None
@@ -412,4 +441,85 @@ def set_job_source(sid, on):
     try:
         return sources.set_enabled(sid, on)
     except sources.Err as e:
+        raise Err(str(e))
+
+
+# ---- the pipeline: LLM settings, queue, questions (scripts/agent/) ----------------------------------------------------
+
+def settings():
+    """The LLM role settings and pipeline settings, with each source's poll interval. API keys are never included."""
+    d = llm_settings.as_json()
+    d['sources'] = [dict(x, poll_minutes=llm_settings.poll_minutes(x['id'])) for x in sources.all_sources()]
+    return d
+
+
+def save_settings(body):
+    """body: {provider: {provider, base_url, api_key}, roles: {name: {model, effort}}, pipeline: {...}}. A key is write-only."""
+    try:
+        llm_settings.apply(body if isinstance(body, dict) else {})
+    except llm_settings.Err as e:
+        raise Err(str(e))
+    return settings()
+
+
+def models():
+    """The model ids the saved provider offers: {ok, models, error} (llm.list_models, standard library only)."""
+    return llm.list_models()
+
+
+def test_endpoint():
+    """Run `llm.py test` (list the models, then one tool call and one image per distinct model) and return its report."""
+    fail = {'endpoint': {'ok': False, 'models_count': 0, 'error': ''}, 'roles': {}}
+    try:
+        p = subprocess.run([sys.executable, config.script('llm.py'), 'test'], capture_output=True, text=True, timeout=600)
+    except subprocess.TimeoutExpired:
+        fail['endpoint']['error'] = 'the test took longer than 10 minutes'
+        return fail
+    for line in reversed(p.stdout.strip().splitlines()):
+        try:
+            return json.loads(line)
+        except ValueError:
+            continue
+    fail['endpoint']['error'] = ((p.stderr or p.stdout).strip().splitlines() or ['no output'])[-1][:300]
+    return fail
+
+
+def pipeline_status():
+    return pipeline.status()
+
+
+def set_paused(paused):
+    llm_settings.set_pipeline(paused=bool(paused))
+    return pipeline.status()
+
+
+def agents():
+    """Each role's status (running, idle, stale), its last run and its recent runs."""
+    return agent_log.overview()
+
+
+def _agent_call(fn, *args):
+    try:
+        return fn(*args)
+    except (ValueError, FileNotFoundError) as e:
+        raise Err(str(e))
+
+
+def agent_events(role, log_id, after='0'):
+    """The events of one run log after line `after`."""
+    return _agent_call(lambda: agent_log.events(role, log_id, max(0, int(after or 0))))
+
+
+def pipeline_log(lines='200'):
+    return {'lines': agent_log.pipeline_tail(int(lines or 200))}
+
+
+def open_questions(all_=False):
+    return questions.all_questions() if all_ else questions.open_questions()
+
+
+def answer_question(qid, text):
+    try:
+        return questions.answer(qid, text)
+    except questions.Err as e:
         raise Err(str(e))

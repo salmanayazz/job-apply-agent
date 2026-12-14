@@ -330,22 +330,25 @@ def render(folder, date=None):
     return pdf, rep
 
 
-def cmd_posting(a):
+def posting_text(url):
+    """The posting's text for a listing URL (Jobright data, else the page text over curl), or a line starting NONE."""
     import screen_queue as sq  # noqa: E402
-    jr, html = sq.fetch_jobright(a.url)
+    jr, html = sq.fetch_jobright(url)
     if jr:
-        print('TITLE:', jr.get('jobTitle') or '')
-        for t in sq.texts_of(jr):
-            print('-', t[:500])
+        out = ['TITLE: ' + (jr.get('jobTitle') or '')] + ['- ' + t[:500] for t in sq.texts_of(jr)]
         names = [str(x.get('name') if isinstance(x, dict) else x) for k in ('skillSummaries', 'skills', 'jobTechnologies') for x in (jr.get(k) or [])]
         names = [n for n in names if len(n) < 40]  # a long entry is a sentence, not a skill
         if names:
-            print('SKILLS:', ', '.join(names)[:400])
-        return
-    html = subprocess.run(['curl', '-sL', '-A', 'Mozilla/5.0', '-m', '40', a.url], capture_output=True, text=True).stdout
+            out.append('SKILLS: ' + ', '.join(names)[:400])
+        return '\n'.join(out)
+    html = subprocess.run(['curl', '-sL', '-A', 'Mozilla/5.0', '-m', '40', url], capture_output=True, text=True).stdout
     html = re.sub(r'(?is)<(script|style)[^>]*>.*?</\1>', ' ', html)
     text = re.sub(r'\s+', ' ', re.sub(r'(?s)<[^>]+>', ' ', html)).strip()
-    print(text[:6000] if len(text) > 400 else 'NONE: the page text could not be read over curl (a script-rendered page); work from the title and company, or tailor for general software engineering')
+    return text[:6000] if len(text) > 400 else 'NONE: the page text could not be read over curl (a script-rendered page); work from the title and company, or tailor for general software engineering'
+
+
+def cmd_posting(a):
+    print(posting_text(a.url))
 
 
 def cmd_transcript(a):

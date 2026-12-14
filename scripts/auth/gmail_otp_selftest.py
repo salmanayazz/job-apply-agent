@@ -3,7 +3,7 @@
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # scripts/
 import config  # noqa: E402  (every scripts/ subfolder on sys.path, .env read)
-from gmail_otp import extract_codes, extract_links, site_of
+from gmail_otp import extract_codes, extract_links, extract_prefixed, site_of
 
 CASES = [
     ('Your verification code', 'Your verification code is 482913. It expires in 10 minutes.', ['482913']),
@@ -17,6 +17,18 @@ CASES = [
 bad = 0
 for subj, body, want in CASES:
     got = extract_codes(subj, body)
+    ok = got == want
+    bad += not ok
+    print('ok  ' if ok else 'FAIL', repr(body[:50] or subj), got, '' if ok else 'want %s' % want)
+
+# Prefixed codes (IBM Security Verify: page shows 'V3844-', email 'V3844-123456', often far from any keyword).
+PRE_CASES = [
+    ('Verify your identity', 'Hello,\n\n\n\n\n\n      V3844-123456\n\n\n\nThis expires in 20 minutes.', [('V3844', '123456')]),
+    ('', 'Use AB12 - 98765432 to continue', [('AB12', '98765432')]),
+    ('', 'Call 555-123-4567, ref INV-2024, order 99812345.', []),
+]
+for subj, body, want in PRE_CASES:
+    got = extract_prefixed(subj, body)
     ok = got == want
     bad += not ok
     print('ok  ' if ok else 'FAIL', repr(body[:50] or subj), got, '' if ok else 'want %s' % want)
