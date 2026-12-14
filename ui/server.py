@@ -92,6 +92,8 @@ class H(BaseHTTPRequestHandler):
             if path in ('/', '/index.html'):
                 with open(os.path.join(STATIC, 'index.html'), 'rb') as f:
                     return self.send(200, f.read(), 'text/html; charset=utf-8')
+            if path == '/api/sources':
+                return self.send(200, store.job_sources())
             if path == '/api/rounds':
                 return self.send(200, {'rounds': store.rounds(), 'totals': store.totals()})
             if path == '/api/attempts':
@@ -151,6 +153,11 @@ class H(BaseHTTPRequestHandler):
             m = re.fullmatch('/api/attempts/' + AID + '/fetch-posting', path)
             if m:
                 return self.send(200, store.fetch_posting(m.group(1), body.get('url') or None))
+            m = re.fullmatch(r'/api/sources/([a-z0-9-]+)', path)
+            if m:
+                if not isinstance(body.get('enabled'), bool):
+                    raise store.Err('send {"enabled": true|false}')
+                return self.send(200, store.set_job_source(m.group(1), body['enabled']))
             if path == '/api/manual':
                 return self.send(200, store.mark_manual(None, *(str(body.get(k) or '') for k in ('url', 'company', 'role', 'location',
                                                                                                  'note'))))

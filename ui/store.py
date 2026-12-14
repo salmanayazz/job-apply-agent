@@ -24,6 +24,7 @@ import attempt  # noqa: E402
 import answers  # noqa: E402
 import reapply  # noqa: E402
 import manual  # noqa: E402
+import sources  # noqa: E402
 
 VERDICTS = ('unreviewed', 'success', 'failure')
 AUDITORS = ('owner', 'claude')
@@ -400,3 +401,15 @@ def snapshot(aid, html_file=None, tab=None, navigate=True, url=None):
         return get(aid, text=False)
     finally:
         os.unlink(out)
+
+
+def job_sources():
+    """Every job source with its on/off switch (scripts/job_sources/sources.py)."""
+    return sources.all_sources()
+
+
+def set_job_source(sid, on):
+    try:
+        return sources.set_enabled(sid, on)
+    except sources.Err as e:
+        raise Err(str(e))

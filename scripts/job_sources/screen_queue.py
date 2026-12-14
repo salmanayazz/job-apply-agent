@@ -24,6 +24,7 @@ Skip rules (only things the parent or subagent would block anyway):
 Rows from other sources (Simplify, direct ATS links) are passed through as UNSCREENED.
 Pending reapply requests (reapply.py, the review UI's Reapply button) are read in as the first queue rows (source
 'reapply', idx 0) even when queue.tsv lacks them; they are never screened, and records older than the request are ignored.
+Rows whose source column names a source the owner turned off (sources.py, the review UI's Sources dialog) are dropped.
 A row whose role key is recorded as APPLIED (by a run, or by hand with manual.py) is treated as done even under another
 URL key, so the same job reached through another link is not applied to twice.
 Queue format (tab separated): idx country company title location url posted source url_key role_key
@@ -43,6 +44,7 @@ DATA = os.environ.get('JOB_APPS_DATA_DIR') or config.DATA_DIR
 QUEUE = os.path.join(config.SCRATCH, 'queue.tsv')
 import portfolio  # noqa: E402
 import reapply  # noqa: E402  owner requests to try a listing again (review UI)
+import sources  # noqa: E402  job sources the owner turned off (review UI)
 RESUME = portfolio.RESUME_TEX
 MONTHS = {m: i for i, m in enumerate(['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'], 1)}
 # Last month of each term, used for 'Graduate by <term> <year>'.
@@ -146,7 +148,7 @@ def read_queue(path):
         if len(f) < 10 or not f[0].strip().isdigit():
             continue
         uk = url_key(f[8] or f[5])
-        if uk in asked:
+        if uk in asked or not sources.is_on(f[7].strip()):  # a source the owner turned off: its rows are dropped
             continue
         out.append(dict(idx=int(f[0]), country=f[1], company=f[2], title=f[3], location=f[4], url=f[5],
                         posted=f[6], source=f[7], uk=uk, rk=f[9]))

@@ -66,6 +66,10 @@ dialog .row{display:flex;gap:8px;margin-bottom:8px;align-items:center}
 dialog input,dialog textarea{flex:1;font:inherit;padding:6px 8px;border:1px solid var(--bd);border-radius:6px;background:var(--bg);color:var(--fg)}
 dialog label{width:70px;color:var(--mut);font-size:12px}
 #m-msg{font-size:12px;min-height:16px;margin:4px 0 10px}#m-msg.err{color:var(--FAILED)}
+#src-list .src{display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-top:1px solid var(--bd)}
+#src-list .src input{margin-top:3px}#src-list .src b{display:block}#src-list .src span{color:var(--mut);font-size:12px}
+#src-list .src.off b{color:var(--mut);text-decoration:line-through}
+#s-msg{font-size:12px;min-height:16px;margin:8px 0}#s-msg.err{color:var(--FAILED)}
 dialog .btns{display:flex;gap:8px;justify-content:flex-end}
 @media (max-width:800px){#body{flex-direction:column}#side{width:100%;height:40vh;border-right:0;border-bottom:1px solid var(--bd)}}
 </style></head><body>
@@ -75,6 +79,7 @@ dialog .btns{display:flex;gap:8px;justify-content:flex-end}
   <div id="totals" data-testid="totals"></div>
   <label class="opt"><input type="checkbox" id="show-skipped"> show prescreen skips</label>
   <label class="opt"><input type="checkbox" id="only-unaudited" data-testid="only-unaudited"> not audited only</label>
+  <button id="sources-open" data-testid="sources-open" title="Turn job sources on or off for the next runs">Sources</button>
   <button id="manual-new" data-testid="manual-new" title="Record a job you applied to yourself, so the bot never applies to it">+ Applied by hand</button>
 </div>
 <dialog id="manual-dialog">
@@ -88,6 +93,13 @@ dialog .btns{display:flex;gap:8px;justify-content:flex-end}
   <div class="row"><label for="m-note">Note</label><textarea id="m-note" rows="2" placeholder="optional"></textarea></div>
   <div id="m-msg"></div>
   <div class="btns"><button id="m-cancel">Cancel</button><button id="m-save" class="on">Record as applied</button></div>
+</dialog>
+<dialog id="sources-dialog">
+  <h3>Job sources</h3>
+  <p>The next runs read only the sources that are ticked. A run already going keeps the sources it started with.</p>
+  <div id="src-list"></div>
+  <div id="s-msg"></div>
+  <div class="btns"><button id="s-close">Close</button></div>
 </dialog>
 <div id="body">
   <div id="side" data-testid="rounds"></div>
@@ -306,5 +318,22 @@ $('save').onclick=async()=>{
     $('saved').textContent='saved';Object.assign(cur,j);all=await api('/api/attempts');renderSide();
   }catch(err){$('saved').textContent='error: '+err.message}
 };
+const sdlg=$('sources-dialog'),smsg=(t,err)=>{$('s-msg').textContent=t;$('s-msg').className=err?'err':''};
+async function loadSources(){
+  const list=await api('/api/sources');
+  $('src-list').innerHTML=list.map(x=>`<label class="src${x.enabled?'':' off'}"><input type="checkbox" id="src-${esc(x.id)}" data-src="${esc(x.id)}"${x.enabled?' checked':''}>
+    <div><b>${esc(x.name)}</b><span>${esc(x.description)}${x.changed_at?` · changed ${esc(when(x.changed_at))}`:''}</span></div></label>`).join('');
+  const off=list.filter(x=>!x.enabled).length;
+  $('sources-open').textContent=off?`Sources (${off} off)`:'Sources';
+}
+$('sources-open').onclick=async()=>{smsg('');try{await loadSources()}catch(err){smsg(err.message,true)}sdlg.showModal()};
+$('s-close').onclick=()=>sdlg.close();
+$('src-list').onchange=async e=>{
+  const id=e.target.dataset.src;if(!id)return;
+  const on=e.target.checked;e.target.disabled=true;
+  try{await send('POST','/api/sources/'+encodeURIComponent(id),{enabled:on});await loadSources();smsg(`${id} turned ${on?'on':'off'}.`)}
+  catch(err){e.target.checked=!on;e.target.disabled=false;smsg('Could not save: '+err.message,true)}
+};
+loadSources().catch(()=>{});
 load();
 </script></body></html>

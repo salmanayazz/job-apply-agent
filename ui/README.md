@@ -50,6 +50,13 @@ For a job you applied to yourself (a CAPTCHA listing the bot sent you as MANUAL,
 - makes an attempt (group MANUAL, round "Applied by hand", audited) with the job details: Jobright listing data, Workday's
   job JSON, the page's schema.org JobPosting data, or the page itself. Shown in the Description, Posting and Debug tabs.
 
+## Job sources
+**Sources** (top bar) turns each job source on or off for the next runs (a run already going keeps what it read).
+Kept in `data/sources.json` by `scripts/job_sources/sources.py`; every source is on until turned off. The run reads its
+sources only through `scripts/job_sources/collect.py`, which runs the parser of each source that is on (never one that
+is off), then `build_queue.py` to filter and de-duplicate them into the queue. `build_queue.py` and `screen_queue.py`
+also drop queue rows whose source is off. Reapply requests are never dropped.
+
 ## Job posting: download and fetch
 The ⤓ links next to the tabs download the saved job page (`posting.html`) and its text (`posting.txt`), named after the
 job. **Fetch the posting now** (shown when none was saved) and **Re-fetch** get it over HTTP with `manual.py`'s fetcher:
@@ -68,6 +75,8 @@ python3 ui/review.py fetch-posting <id> [--url URL]            # save the postin
 python3 ui/review.py snapshot <id> [--url URL]                  # save a posting by hand: agent browser opens the URL
 python3 ui/review.py snapshot <id> --html-file page.html|page.mhtml
 python3 ui/review.py attach-resume <id> --file path.pdf
+python3 ui/review.py sources                                    # the job sources, each with enabled true|false
+python3 ui/review.py source <id> on|off                         # turn one on or off for the next runs
 python3 ui/review.py import                                     # bring older run logs in now
 python3 ui/review.py serve [--port 8765] [--host 0.0.0.0 [--open]] [--allow-host NAME]  # web UI; 0.0.0.0 = private network, --open = any address
 ```
@@ -79,6 +88,7 @@ There is no login: anyone on the private network can read the applications and s
 - `GET /api/rounds` → `{rounds, totals}`; `GET /api/attempts[?run=&q=&status=&audited=yes|no]`; `GET /api/attempts/<id>`
 - `POST /api/attempts/<id>` `{"verdict", "notes"}`; `POST /api/attempts/<id>/audit` `{"audited", "by", "note"}`;
   `POST|DELETE /api/attempts/<id>/reapply`; `POST /api/refresh`
+- `GET /api/sources` → `[{id, name, description, enabled, changed_at}]`; `POST /api/sources/<id>` `{"enabled": true|false}`
 - `POST /api/attempts/<id>/manual` `{"note"}`; `POST /api/manual` `{"url", "company", "role", "location", "note"}`;
   `POST /api/lookup` `{"url"}` (job details, records nothing); `POST /api/attempts/<id>/fetch-posting` `{"url"?}`.
   The server fetches only http(s) hosts that resolve to public addresses.
@@ -86,7 +96,7 @@ There is no login: anyone on the private network can read the applications and s
   site), `GET /attempts/<id>/posting.txt`, `GET /attempts/<id>/resume.pdf`; add `?download=1` to save the file
 - Every POST/DELETE needs `Content-Type: application/json`, so another web page cannot send one.
 
-Web UI element ids: `search`, `totals`, `show-skipped`, `only-unaudited`, `manual-new` (dialog `manual-dialog`: `m-url`,
+Web UI element ids: `search`, `totals`, `sources-open` (dialog `sources-dialog`: `src-list`, a checkbox `src-<id>` per source), `show-skipped`, `only-unaudited`, `manual-new` (dialog `manual-dialog`: `m-url`,
 `m-lookup`, `m-company`, `m-role`, `m-location`, `m-note`, `m-save`), `audited`, `mark-manual`, `fetch-posting`,
 `download-posting`, `download-text`, `tab-desc`, `tab-posting`, `tab-resume`, `tab-answers`,
 `tab-debug`, `reapply`, `cancel-reapply`, `verdict-success`, `verdict-failure`, `notes`, `save`, `posting-link`,

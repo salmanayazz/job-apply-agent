@@ -183,7 +183,7 @@ def cmd_posting(argv):
     finally:
         os.unlink(out)
     url = page_url(page)
-    if re.search(r'(^|\.)jobright\.ai$', browser.host_of(url) or ''):
+    if re.search(r'(^|\.)(jobright\.ai|linkedin\.com)$', browser.host_of(url) or ''):
         print('NOT SAVED: this tab is the aggregator listing (%s). Open the employer\'s own posting page (its job board '
               'or ATS) and run this again.' % url[:120])
         return 1

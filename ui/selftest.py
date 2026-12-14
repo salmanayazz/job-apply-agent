@@ -191,7 +191,7 @@ def call(method, path, body=None, ctype='application/json'):
 
 st, body, _ = call('GET', '/')
 check('GET / serves the page', st == 200 and b'id="search"' in body and b'reapply' in body and b'id="audited"' in body
-      and b'id="manual-new"' in body)
+      and b'id="manual-new"' in body and b'id="sources-dialog"' in body)
 st, body, _ = call('GET', '/api/rounds')
 check('GET /api/rounds', st == 200 and len(json.loads(body)['rounds']) == 3 and json.loads(body)['totals']['total'] == 5)
 st, body, _ = call('GET', '/api/attempts?q=acme&run=2026-11-21T10-00-00Z')
@@ -204,6 +204,26 @@ st, body, _ = call('POST', '/api/attempts/%s/reapply' % failed)
 check('POST reapply', st == 200 and json.loads(body)['reapply'])
 st, body, _ = call('DELETE', '/api/attempts/%s/reapply' % failed)
 check('DELETE reapply', st == 200 and not json.loads(body)['reapply'])
+st, body, _ = call('GET', '/api/sources')
+check('GET /api/sources: every source on by default', st == 200 and json.loads(body) and all(x['enabled'] for x in json.loads(body)))
+st, body, _ = call('POST', '/api/sources/discord', {'enabled': False})
+check('POST /api/sources/<id> turns one off', st == 200 and json.loads(body)['enabled'] is False
+      and json.loads(body)['changed_at'])
+import sources  # noqa: E402
+check('sources.py sees it off, the rest on', not sources.is_on('discord') and sources.is_on('simplify')
+      and sources.is_on('reapply'))
+st, body, _ = call('POST', '/api/sources/nope', {'enabled': False})
+check('unknown source is a 400', st == 400)
+st, body, _ = call('POST', '/api/sources/simplify', {'enabled': 'no'})
+check('enabled must be a boolean', st == 400 and sources.is_on('simplify'))
+qpath = os.path.join(tmp, 'queue.tsv')
+with open(qpath, 'w') as f:
+    f.write('1\tUS\tD Co\tSWE Intern\tNYC\thttps://d.example/1\tx\tdiscord\thttps://d.example/1\td co|swe intern|nyc\n')
+    f.write('2\tUS\tS Co\tSWE Intern\tNYC\thttps://s.example/1\tx\tsimplify\thttps://s.example/1\ts co|swe intern|nyc\n')
+import screen_queue  # noqa: E402
+check('screen_queue drops rows of a source that is off', [r['source'] for r in screen_queue.read_queue(qpath)] == ['simplify'])
+st, body, _ = call('POST', '/api/sources/discord', {'enabled': True})
+check('and turns it back on', st == 200 and sources.is_on('discord') and len(screen_queue.read_queue(qpath)) == 2)
 st, body, h = call('GET', '/attempts/%s/posting.html' % applied['id'])
 check('posting.html served with a CSP that blocks scripts and forms', st == 200 and "default-src 'none'" in h['Content-Security-Policy']
       and 'script-src' not in h['Content-Security-Policy'] and "form-action 'none'" in h['Content-Security-Policy'])

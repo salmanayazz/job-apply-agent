@@ -2,6 +2,7 @@
 """Build <scratch>/queue.tsv (config.SCRATCH) from the source TSVs (stdlib only).
 
 Columns: idx country company title location url posted source url_key role_key
+Rows from a source turned off in the review UI (sources.py) are dropped.
 """
 import datetime
 import os
@@ -10,6 +11,7 @@ import subprocess
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # scripts/
 import config  # noqa: E402  (every scripts/ subfolder on sys.path, .env read)
+import sources  # noqa: E402
 
 SCR = config.SCRATCH
 DATA = config.DATA_DIR
@@ -59,6 +61,27 @@ def applied_role_keys():
     return keys
 
 
+def handled_company_titles():
+    """company|title (no location) of every applied or attempted role. LinkedIn writes locations its own way
+    ("Toronto, Ontario, Canada"), so its rows never match another source's full role key; this catches a role
+    already handled from another source."""
+    out = set()
+    for name, col in (('applied_jobs.txt', 5), ('attempted_jobs.txt', 2)):
+        p = os.path.join(DATA, name)
+        if not os.path.exists(p):
+            continue
+        for line in open(p, encoding='utf-8', errors='replace'):
+            parts = [x.strip() for x in line.split(' | ')]
+            if len(parts) > col and parts[col].count('|') >= 1:
+                out.add(company_title(*parts[col].split('|')[:2]))
+    return out
+
+
+def company_title(company, title):
+    squash = lambda t: re.sub(r'[^a-z0-9]', '', t.lower())  # record keys drop punctuation, norm() spaces it
+    return '%s|%s' % (squash(company), squash(title))
+
+
 def record_status(uk):
     r = subprocess.run(['python3', config.script('record.py'), 'has', '--url-key', uk],
                        capture_output=True, text=True, timeout=60)
@@ -102,13 +125,28 @@ def main():
             continue
         rows.append(dict(src='discord', company=company, title=title, loc=loc, url=url, posted=posted))
 
+    # Source 5: linkedin, same columns as Jobright; apply_url is the LinkedIn job page. Last, so that a role
+    # another source also lists is queued from that source, whose link does not go through LinkedIn.
+    for r in read_tsv(os.path.join(SCR, 'linkedin.tsv')):
+        r = r + [''] * (8 - len(r))
+        company, title, loc, wm, posted, age, url, _ = r[:8]
+        rows.append(dict(src='linkedin', company=company, title=title, loc=loc, url=url, posted=posted))
+
     stats = {}
 
     def count(k):
         stats[k] = stats.get(k, 0) + 1
 
+    on = sources.enabled_map()
+    for x in rows:
+        if not on.get(x['src'], True):
+            count('source-off:' + x['src'])
+    rows = [x for x in rows if on.get(x['src'], True)]  # turned off in the review UI (sources.py)
+
     keep = []
     seen_roles = set()
+    handled_ct = handled_company_titles()
+    seen_ct = set()
     for x in rows:
         title, company, loc, url = x['title'], x['company'], x['loc'], x['url']
         if not url.startswith('http') or not company.strip():
@@ -122,11 +160,16 @@ def main():
         if rk in applied_roles or rk in seen_roles:
             count('dup-role')
             continue
+        ct = company_title(company, title)
+        if x['src'] == 'linkedin' and (ct in handled_ct or ct in seen_ct):
+            count('dup-company-title')
+            continue
         st = record_status(uk)
         if st != 'none':
-            count('has-record:' + st)
+            count('has-record:' + st.split()[0])
             continue
         seen_roles.add(rk)
+        seen_ct.add(ct)
         x.update(country='CANADA' if (CA_LOC_RE.search(loc) or x['src'] == 'jobright-ca') else 'US', uk=uk, rk=rk)
         keep.append(x)
 

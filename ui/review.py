@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """CLI for the review UI. Prints JSON only; errors are {"error": ...} with exit code 1. See ui/README.md.
 Commands: rounds, list, get, set, audit, reapply, cancel-reapply, applied-by-hand, fetch-posting, snapshot,
-attach-resume, import, serve."""
+attach-resume, sources, source, import, serve."""
 import argparse
 import json
 import os
@@ -44,6 +44,9 @@ def main():
     p.add_argument('id'); p.add_argument('--html-file'); p.add_argument('--url')
     p.add_argument('--tab', type=int); p.add_argument('--no-navigate', action='store_true')
     p = sub.add_parser('attach-resume'); p.add_argument('id'); p.add_argument('--file', required=True)
+    sub.add_parser('sources', help='the job sources and whether each is on')
+    p = sub.add_parser('source', help='turn a job source on or off for the next runs'); p.add_argument('id')
+    p.add_argument('state', choices=('on', 'off'))
     sub.add_parser('import', help='bring older run log lines in as attempts (idempotent)')
     p = sub.add_parser('serve'); p.add_argument('--port', type=int, default=8765)
     p.add_argument('--host', default='127.0.0.1', help='0.0.0.0 to accept connections from the private network (public addresses are refused)')
@@ -78,6 +81,10 @@ def main():
             out(store.snapshot(a.id, a.html_file, a.tab, not a.no_navigate, a.url))
         elif a.cmd == 'attach-resume':
             out(store.attach_resume(a.id, a.file))
+        elif a.cmd == 'sources':
+            out(store.job_sources())
+        elif a.cmd == 'source':
+            out(store.set_job_source(a.id, a.state == 'on'))
         elif a.cmd == 'import':
             out({'created': store.refresh(force=True)})
         elif a.cmd == 'serve':
