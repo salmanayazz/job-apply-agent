@@ -51,11 +51,11 @@ if not shutil.which('xdotool'):
     check('desktop tools say what is missing', 'xdotool' in tools.screen_key('Return'))
 else:
     print('SKIP desktop tools: xdotool is installed, a real desktop would be driven')
-check('tool sets', {r: len(tools.tools_for(r)) for r in tools.TOOLSETS} == {'screener': 1, 'tailor': 1, 'applicant': 7, 'answerer': 0, 'driver': 6})
-check('only the applicant has fill_page', 'fill_page' in [t.__name__ for t in tools.tools_for('applicant')]
-      and 'fill_page' not in [t.__name__ for t in tools.tools_for('driver')])
+check('tool sets', {r: len(tools.tools_for(r)) for r in tools.TOOLSETS} == {'screener': 1, 'tailor': 1, 'applicant': 8, 'answerer': 0})
+check('only the applicant has the page tools', {'decide_answers', 'check_answers'} <= {t.__name__ for t in tools.tools_for('applicant')}
+      and not {t.__name__ for t in tools.tools_for('answerer')})
 ACT, DOM = config.script('cdp_act.py'), config.script('cdp_dom.py')
-BROWSER = tools.BROWSER_SCRIPTS
+BROWSER = {'cdp_act.py': None, 'cdp_dom.py': None}
 rel = lambda p: os.path.relpath(p, config.REPO).replace(os.sep, '/')  # noqa: E731
 for cmd in ('python3 %s click --ref e1' % rel(ACT), 'python3 "%s" dropdown --ref e2 --value "A|B"' % ACT, 'python3 %s --json --answers' % rel(DOM),
             'python %s type --ref e1 --value "a;b $(ls) `x` > f"' % rel(ACT)):

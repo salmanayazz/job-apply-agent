@@ -88,19 +88,22 @@ def record_status(uk):
     return r.stdout.strip() or 'none'
 
 
-def main():
+def main(newest_first=False):
+    """Write the queue. newest_first: sort by posted time alone instead of CANADA first."""
     now = datetime.datetime.now(datetime.timezone.utc)
     stamp = now.strftime('%Y-%m-%dT%H:%MZ')
     applied_roles = applied_role_keys()
     rows = []
 
-    # Source 1: Simplify README (parser already limited to 0d); cols company role location url age flags
+    # Source 1: Simplify README (the parser limits the ages); cols company role location url age flags; age is in days (0d = today)
     for r in read_tsv(os.path.join(SCR, 'simplify_readme.tsv')):
         r = r + [''] * (6 - len(r))
         company, title, loc, url, age, flags = r[:6]
         if re.search(r'closed|no-sponsorship|us-citizenship', flags):
             continue
-        rows.append(dict(src='simplify', company=company, title=title, loc=loc, url=url, posted=stamp))
+        days = re.match(r'(\d+)d$', age.strip())
+        posted = (now - datetime.timedelta(days=int(days.group(1)))).strftime('%Y-%m-%dT%H:%MZ') if days else stamp
+        rows.append(dict(src='simplify', company=company, title=title, loc=loc, url=url, posted=posted))
 
     # Source 1b: Simplify issues (same columns, age in hours); empty file means no rows
     for r in read_tsv(os.path.join(SCR, 'simplify_issues.tsv')):
@@ -181,7 +184,7 @@ def main():
                 pass
         return 0.0
 
-    keep.sort(key=lambda d: (d['country'] != 'CANADA', -ts(d['posted'])))
+    keep.sort(key=(lambda d: -ts(d['posted'])) if newest_first else (lambda d: (d['country'] != 'CANADA', -ts(d['posted']))))
     with open(OUT, 'w', encoding='utf-8') as f:
         for i, x in enumerate(keep, 1):
             cols = [i, x['country'], x['company'], x['title'], x['loc'], x['url'], x['posted'],
@@ -194,4 +197,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    main(newest_first='--newest-first' in sys.argv[1:])

@@ -22,7 +22,9 @@ what a command acts on when no --tab is given.
 
 Environment (or .env, see config.py): JOB_APPS_BROWSER (instance name, default agent), JOB_APPS_PROFILE (default ~/firefox-agent),
 JOB_APPS_DISPLAY (default :2), JOB_APPS_SCREEN (default 1280x800, the VNC desktop), JOB_APPS_HEADLESS=1 (no
-window at all; the selftests), JOB_APPS_HUMANIZE (seconds a pointer movement may take, default 1.5; 0 = jump).
+window at all; the selftests), JOB_APPS_HUMANIZE (seconds a pointer movement may take, default 1.5; 0 = jump),
+JOB_APPS_DAEMON_MAX_RSS_MB (default 1500; 0 = off). The daemon restarts itself (and Firefox) between commands
+when its memory passes that limit, and the next command says so.
 
 Setup (once): see README.md (uv venv job-apps/.venv + invisible-playwright), then `browser.py setup`, which
 downloads the Firefox engine and puts the Simplify add-on into the profile. Plain `python3 script.py` works:
@@ -30,12 +32,14 @@ this module adds the venv's site-packages to sys.path when invisible_playwright 
 
   browser.py setup | serve | stop | restart | status
 """
+import asyncio
 import contextlib
 import hashlib
 import importlib
 import io
 import json
 import os
+import select
 import signal
 import socket
 import subprocess
@@ -84,6 +88,12 @@ RUN_DIR = config.path('JOB_APPS_CACHE', '~/.cache/job-apps')
 RELOADABLE = ('cdp_act', 'cdp_dom', 'simplify_autofill', 'page_capture', 'discord_parse', 'selftest_lib',
               'creds', 'metrics', 'answers', 'smooth_scroll')
 SOURCES = tuple(m + '.py' for m in RELOADABLE) + ('find.js', 'dom.js', 'ref.js')
+FD_ENV, NOTE_ENV = 'JOB_APPS_DAEMON_FD', 'JOB_APPS_DAEMON_NOTE'  # handed to the daemon that replaces itself
+IDLE_REST = 0.15  # seconds between idle pumps (a command wakes it at once)
+MAX_RSS_MB = float(os.environ.get('JOB_APPS_DAEMON_MAX_RSS_MB', '1500'))  # the daemon restarts itself above this
+IDLE_BEFORE_RESTART = float(os.environ.get('JOB_APPS_DAEMON_IDLE_S', '60'))  # quiet seconds first (only the selftest changes it)
+RESTART_GRACE = 5 * IDLE_BEFORE_RESTART  # no restart this soon after a start, so a too-low limit cannot loop
+TABS_GONE = 'tabs from before are gone (sign-ins stay)'
 # Add-ons the profile needs (addons.mozilla.org slug). Firefox keeps them updated itself once installed.
 ADDONS = ('simplify-jobs',)
 PREFS = {
@@ -97,6 +107,46 @@ def short(e):
     """First line of a Playwright error, without its call log."""
     s = str(e).strip()
     return s.split('\n')[0][:300] if s else e.__class__.__name__
+
+
+def _drop_call_stack(task):
+    for a in ('__pw_stack__', '__pw_stack_trace__'):  # attribute names from _pw/_impl/_sync_base.py
+        try:
+            delattr(task, a)
+        except AttributeError:
+            pass
+
+
+def trim_playwright_tasks(ctx):
+    """Playwright saves the caller's stack on every task it creates. On Python 3.14 finished tasks stay
+    referenced (by the stack, and by the transport's long-lived error future), so each call leaked memory.
+    When a task finishes, delete its saved stack and take it off that future. Never stops Firefox starting."""
+    loop = getattr(ctx, '_loop', None)
+    if loop is None:
+        print('Playwright memory trim skipped: no event loop on the browser context', flush=True)
+        return
+    pinned = ctx
+    for a in ('_impl_obj', '_connection', '_transport', 'on_error_future'):
+        pinned = getattr(pinned, a, None)
+    try:
+        from _asyncio import future_discard_from_awaited_by as discard
+    except ImportError:
+        discard = None
+    prev = loop.get_task_factory()
+
+    def finished(task):
+        _drop_call_stack(task)
+        if pinned is not None and discard is not None:
+            try:
+                discard(pinned, task)
+            except Exception:
+                pass
+
+    def factory(loop, coro, **kw):
+        t = prev(loop, coro, **kw) if prev else asyncio.Task(coro, loop=loop, **kw)
+        t.add_done_callback(finished)
+        return t
+    loop.set_task_factory(factory)
 
 
 def host_of(url):
@@ -126,6 +176,7 @@ class Session:
             locale='en-US', timezone=host_timezone(), extra_prefs=PREFS,
             pin={'screen.width': w, 'screen.height': h})
         self.ctx = self.ip.__enter__()
+        trim_playwright_tasks(self.ctx)
         self.closed = False
         self.in_command = False
         self.pending = []   # dialogs answered while no command was running
@@ -383,27 +434,86 @@ def _run_script(sess, script, argv):
     return code, buf.getvalue()
 
 
+def rss_mb():
+    """Resident memory of this process in MB (0 where /proc is missing)."""
+    try:
+        for line in open('/proc/self/status'):
+            if line.startswith('VmRSS:'):
+                return int(line.split()[1]) / 1024.0
+    except (OSError, ValueError):
+        pass
+    return 0.0
+
+
+def _restart_if_too_big(srv, sess, idle, age):
+    """Restart the daemon when its memory is over the limit and it has been quiet for a while, or at once when
+    it is far over (1.5x). Never right after a start (age = seconds since then)."""
+    if MAX_RSS_MB <= 0 or age < RESTART_GRACE:
+        return
+    mb = rss_mb()
+    if mb > 1.5 * MAX_RSS_MB or (mb > MAX_RSS_MB and idle >= IDLE_BEFORE_RESTART):
+        _reexec(srv, sess, mb)
+
+
+def _reexec(srv, sess, mb):
+    """Close Firefox and start this daemon over again in the same process id, so the Python heap is returned.
+    The listening socket stays open (a command that arrives meanwhile waits in its queue); the next command's
+    output says what happened."""
+    print('%s daemon memory is %d MB (limit %d); restarting it' % (time.strftime('%H:%M:%S'), mb, MAX_RSS_MB), flush=True)
+    if sess is not None:
+        sess.close()
+    _kill_profile_pids()
+    srv.set_inheritable(True)
+    os.environ[FD_ENV] = str(srv.fileno())
+    os.environ[NOTE_ENV] = ('note: the browser daemon restarted itself (it had grown to %d MB); Firefox was restarted, %s\n'
+                            % (mb, TABS_GONE))
+    os.execv(sys.executable, [sys.executable, config.script('browser.py'), 'serve'])
+
+
+def _listen(sock_path):
+    """The listening socket: the one a restarting daemon passed on, or a new one. None if another daemon serves."""
+    fd = os.environ.pop(FD_ENV, None)
+    srv = None
+    if fd:
+        try:
+            srv = socket.socket(fileno=int(fd))
+            if srv.getsockname() != sock_path:
+                raise OSError('not the daemon socket')
+            srv.set_inheritable(False)
+        except (ValueError, OSError):
+            if srv is not None:
+                srv.close()
+            srv = None
+    if srv is None:
+        if os.path.exists(sock_path):
+            try:
+                c = socket.socket(socket.AF_UNIX)
+                c.connect(sock_path)
+                c.close()
+                return None
+            except OSError:
+                os.unlink(sock_path)
+        srv = socket.socket(socket.AF_UNIX)
+        srv.bind(sock_path)
+        os.chmod(sock_path, 0o600)
+        srv.listen(16)
+    srv.setblocking(False)
+    return srv
+
+
 def serve():
     sock_path, pid_path, _ = _paths()
     os.makedirs(RUN_DIR, mode=0o700, exist_ok=True)
-    if os.path.exists(sock_path):
-        try:
-            c = socket.socket(socket.AF_UNIX)
-            c.connect(sock_path)
-            c.close()
-            print('another daemon is already serving %s' % sock_path)
-            return
-        except OSError:
-            os.unlink(sock_path)
-    srv = socket.socket(socket.AF_UNIX)
-    srv.bind(sock_path)
-    os.chmod(sock_path, 0o600)
-    srv.listen(16)
-    srv.setblocking(False)
+    srv = _listen(sock_path)
+    if srv is None:
+        print('another daemon is already serving %s' % sock_path)
+        return
     with open(pid_path, 'w') as f:
         f.write(str(os.getpid()))
+    restart_note = os.environ.pop(NOTE_ENV, '')
     self_stamp, stamp = _stamp(['browser.py']), _stamp(SOURCES)
     sess, checked, launched_before = None, 0.0, False
+    started = last_command = time.time()
     print('%s serving browser %s (profile %s) on %s' % (time.strftime('%H:%M:%S'), NAME, PROFILE, sock_path), flush=True)
     try:
         while True:
@@ -415,12 +525,14 @@ def serve():
                     continue
                 if time.time() - checked > 2:
                     checked = time.time()
+                    _restart_if_too_big(srv, sess, checked - last_command, checked - started)
                     if not sess.alive():
                         print('%s Firefox is gone' % time.strftime('%H:%M:%S'), flush=True)
                         sess.close()
                         sess = None
                         continue
                 sess.pump()
+                select.select([srv], [], [], IDLE_REST)  # fewer idle Playwright calls: less CPU and slower memory growth
                 continue
             with conn:
                 conn.setblocking(True)
@@ -436,7 +548,7 @@ def serve():
                     _send(conn, {'code': 0, 'out': 'Firefox %s, %d tab(s)\n' % (
                         'running' if sess is not None and sess.alive() else 'not started', len(sess.pages()) if sess else 0)})
                     continue
-                notes = ''
+                notes, restart_note = restart_note, ''
                 if _stamp(SOURCES) != stamp:
                     stamp = _stamp(SOURCES)
                     for m in RELOADABLE:
@@ -456,7 +568,7 @@ def serve():
                         continue
                     print('%s Firefox started' % time.strftime('%H:%M:%S'), flush=True)
                     if launched_before:
-                        notes += 'note: Firefox had stopped and was started again; tabs from before are gone (sign-ins stay)\n'
+                        notes += 'note: Firefox had stopped and was started again; ' + TABS_GONE + '\n'
                     launched_before = True
                 code, out = _run_script(sess, req['script'], req['argv'])
                 try:
@@ -464,6 +576,8 @@ def serve():
                 except OSError:
                     pass
                 print('%s %s %s -> %d' % (time.strftime('%H:%M:%S'), req['script'], (req['argv'] or [''])[0], code), flush=True)
+            last_command = time.time()
+            _restart_if_too_big(srv, sess, 0, last_command - started)  # only when far over the limit
     finally:
         if sess is not None:
             sess.close()
@@ -552,17 +666,22 @@ def _profile_pids():
     return out
 
 
+def _kill_profile_pids():
+    """Kill any Firefox left on the profile, which would otherwise keep it locked."""
+    for pid in _profile_pids():
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+
 def kill_daemon():
     sock_path, pid_path, _ = _paths()
     try:
         os.kill(int(open(pid_path).read().strip()), signal.SIGKILL)
     except Exception:
         pass
-    for pid in _profile_pids():  # the Firefox it owned, which would otherwise keep the profile locked
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except OSError:
-            pass
+    _kill_profile_pids()
     for p in (sock_path, pid_path):
         try:
             os.unlink(p)

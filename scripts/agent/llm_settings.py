@@ -12,9 +12,9 @@
   llm_settings.py json                   everything as JSON (what the review UI shows)
 
 One provider (and one API key) serves every role. Roles: screener (decides whether a listing is worth applying to),
-tailor (tailors the resume), applicant (navigates the site), answerer (decides the answers on a form page) and driver
-(sets them on the page); each has its own model and effort. An empty answerer or driver field means "same as the
-applicant" and follows it when the applicant changes. The applicant also has a retry model and effort (its answerer and driver use them too): a listing that failed for a reason a stronger model could fix is tried once more with them (an
+tailor (tailors the resume), applicant (navigates the site and sets the answers) and answerer (decides the answers on a form
+page); each has its own model and effort. An empty answerer field means "same as the
+applicant" and follows it when the applicant changes. The applicant also has a retry model and effort (its answerer uses them too): a listing that failed for a reason a stronger model could fix is tried once more with them (an
 empty retry model turns retries off; `all` retries every FAILED, not only model-caused ones). Kept in
 data/llm_settings.json (written atomically). The key lives in the secrets folder, in llm_keys.env, as LLM_API_KEY=... (mode
 600) and falls back to the LLM_API_KEY environment variable; this file can store it and say whether it is set, and only
@@ -34,8 +34,8 @@ DATA = os.environ.get('JOB_APPS_DATA_DIR') or config.DATA_DIR
 PATH = os.path.join(DATA, 'llm_settings.json')
 KEYS_FILE = os.path.join(config.SECRETS_DIR, 'llm_keys.env')
 
-ROLES = ('screener', 'tailor', 'applicant', 'answerer', 'driver')
-HELPER_ROLES = ('answerer', 'driver')  # the applicant's helpers: an empty field follows the applicant's setting
+ROLES = ('screener', 'tailor', 'applicant', 'answerer')
+HELPER_ROLES = ('answerer',)  # the applicant's helper: an empty field follows the applicant's setting
 RETRY_ROLES = ('applicant',) + HELPER_ROLES
 PROVIDERS = ('anthropic', 'openai', 'gemini', 'openai-compatible')
 EFFORTS = ('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
@@ -294,7 +294,7 @@ def as_json():
     for n in HELPER_ROLES:  # as saved: an empty field means "same as the applicant"
         roles[n] = {k: ((_saved().get('roles') or {}).get(n) or {}).get(k) or '' for k in ROLE_FIELDS}
     return {'provider': dict(provider(), key_set=key_set()), 'roles': roles, 'retry': retry(), 'pipeline': pipeline(),
-            'providers': list(PROVIDERS), 'efforts': list(EFFORTS), 'default_poll_minutes': DEFAULT_POLL_MINUTES}
+            'helper_roles': list(HELPER_ROLES), 'providers': list(PROVIDERS), 'efforts': list(EFFORTS), 'default_poll_minutes': DEFAULT_POLL_MINUTES}
 
 
 def apply(body):
@@ -308,6 +308,8 @@ def apply(body):
     if api_key:
         set_key(api_key)
     for n, fields in (body.get('roles') or {}).items():  # a helper's empty field follows the applicant
+        if n not in ROLES:  # a role this version does not have (an old page, an old file): ignored
+            continue
         r = {k: v for k, v in dict(fields).items() if k in ROLE_FIELDS}
         if r:
             set_role(n, **r)

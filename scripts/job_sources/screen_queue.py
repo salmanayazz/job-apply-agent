@@ -36,6 +36,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # scripts/
@@ -155,22 +156,35 @@ def read_queue(path):
     return out
 
 
+_jr_lock = threading.Lock()   # the pipeline screens on several threads: one Jobright request at a time, spaced out
+_jr_cache = {}                # job id -> (jobResult, html) for pages that loaded, so a listing is never fetched twice
+_jr_last = [0.0]
+JR_GAP = 1.5                  # seconds between the starts of two Jobright requests, whichever thread makes them
+
+
 def fetch_jobright(url):
     m = re.search(r'jobright\.ai/jobs/info/([0-9a-f]{24})', url)
     if not m:
         return None, None
+    if m.group(1) in _jr_cache:
+        return _jr_cache[m.group(1)]
     html, nd = '', None
     for wait in (0, 5, 20):  # Jobright starts returning empty pages after ~30 quick requests; back off and retry
-        time.sleep(wait or 1)
-        html = subprocess.run(['curl', '-sL', '-A', 'Mozilla/5.0', '-m', '40', 'https://jobright.ai/jobs/info/' + m.group(1)],
-                              capture_output=True, text=True).stdout
+        if wait:
+            time.sleep(wait)
+        with _jr_lock:
+            time.sleep(max(0.0, _jr_last[0] + JR_GAP - time.monotonic()))
+            html = subprocess.run(['curl', '-sL', '-A', 'Mozilla/5.0', '-m', '40', 'https://jobright.ai/jobs/info/' + m.group(1)],
+                                  capture_output=True, text=True).stdout
+            _jr_last[0] = time.monotonic()
         nd = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', html, re.S)
         if nd:
             break
     if not nd:
         return {}, html
     try:
-        return json.loads(nd.group(1))['props']['pageProps']['dataSource']['jobResult'], html
+        _jr_cache[m.group(1)] = (json.loads(nd.group(1))['props']['pageProps']['dataSource']['jobResult'], html)
+        return _jr_cache[m.group(1)]
     except Exception:
         return {}, html
 
@@ -255,7 +269,7 @@ def cmd_screen(a):
         if done_already(row, by_url, roles):
             continue
         verdict, reason = screen_row(row, grad)
-        print('%s\t%d\t%s\t%s\t%s' % (verdict, row['idx'], row['company'][:30], row['title'][:60], reason))
+        print('%s\t%d\t%s\t%s\t%s' % (verdict, row['idx'], row['company'][:30], row['title'][:60], reason), flush=True)
         if verdict != 'SKIP':
             continue
         skipped.append((row, reason))

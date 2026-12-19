@@ -2,7 +2,7 @@
 """Parse the SimplifyJobs README (HTML tables) into TSV.
 Usage: simplify_parse.py README_FILE [AGE]
 Output columns (tab separated): company, role, location, apply_url, age, flags
-If AGE is given (e.g. 0d), only rows with that exact age are printed.
+If AGE is given (e.g. 0d, or several: 0d,1d,2d), only rows with one of those exact ages are printed.
 Continuation rows (company cell is the arrow char) inherit the previous company.
 """
 import html
@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) 
 import config  # noqa: E402  (every scripts/ subfolder on sys.path, .env read)
 
 src = open(sys.argv[1], encoding='utf-8').read()
-want_age = sys.argv[2] if len(sys.argv) > 2 else None
+want_age = sys.argv[2].split(',') if len(sys.argv) > 2 else None
 
 FLAGS = {'\U0001F512': 'closed', '\U0001F6C2': 'no-sponsorship', '\U0001F1FA\U0001F1F8': 'us-citizenship', '\U0001F393': 'advanced-degree'}
 ARROW = '\u21b3'
@@ -44,7 +44,7 @@ for tr in re.findall(r'<tr>(.*?)</tr>', src, flags=re.S):
     m = re.search(r'<a href="([^"]+)"[^>]*>\s*<img[^>]*alt="Apply"', tds[3])
     url = html.unescape(m.group(1)) if m else ''
     age = text(tds[4])
-    if want_age and age != want_age:
+    if want_age and age not in want_age:
         continue
     rows += 1
     print('\t'.join([company, role, loc, url, age, ','.join(flags)]))

@@ -140,7 +140,7 @@ dialog.huge{width:min(1100px,97vw);max-height:94vh;overflow:auto}
 </dialog>
 <dialog id="settings-dialog" class="wide">
   <h3>Settings</h3>
-  <p>One provider serves every role; each role has its own model and effort. The answerer and driver are the applicant's helpers: left as the applicant's, they follow it. The key is stored on the server and never shown again.</p>
+  <p>One provider serves every role; each role has its own model and effort. The answerer is the applicant's helper: left as the applicant's, it follows it. The key is stored on the server and never shown again.</p>
   <div id="role-cards"></div>
   <div class="card"><h4>Pipeline</h4>
     <div class="row"><label for="p-prefs">Preferences</label><textarea id="p-prefs" rows="4" placeholder="What to avoid or prefer, in your own words (the screener reads this)"></textarea></div>
@@ -441,9 +441,9 @@ function providerCard(p){
       <span class="keyst ${p.key_set?'ok':'no'}">${p.key_set?'key set':'no key'}</span></div>
     <div class="row"><button data-act="test">Test</button><button data-act="reload" title="Reload the model list">Reload models</button></div>
     <div class="probe" id="models-msg"></div><div class="probe" id="probe-out"></div></div>`}
-const HELPERS=['answerer','driver'],FOLLOW='(same as applicant)';   // a helper left empty follows the applicant
+const FOLLOW='(same as applicant)',isHelper=n=>(cfg.helper_roles||[]).includes(n);   // a helper left empty follows the applicant
 function modelField(r,n){
-  const help=HELPERS.includes(n);
+  const help=isHelper(n);
   if(!models||!models.ok)return `<input data-f="model" value="${esc(r.model)}" placeholder="${help?FOLLOW:'model name'}">`;
   const list=models.models.includes(r.model)||!r.model?models.models:[r.model+' (not listed)'].concat(models.models);
   return `<select data-f="model">${(help?`<option value="">${FOLLOW}</option>`:r.model?'':'<option value="">(choose a model)</option>')+list.map(m=>{const v=m.replace(/ \(not listed\)$/,'');return `<option value="${esc(v)}"${v===r.model?' selected':''}>${esc(m)}</option>`}).join('')}</select>`}
@@ -455,11 +455,10 @@ function retryRow(rt){
   return `<div class="row" data-testid="retry-row"><span style="color:var(--mut);font-size:12px;white-space:nowrap">↳ Retry failures with</span>${retryModelField(rt.model)}
     <select data-rf="effort" style="flex:0 0 100px" title="Retry effort">${opts(cfg.efforts,rt.effort)}</select>
     <label class="opt" style="width:auto;white-space:nowrap"><input type="checkbox" data-rf="all"${rt.all?' checked':''}> retry every failure (not only model-caused)</label></div>`}
-const ROLE_HINTS={answerer:'decides every answer on a form page (no browser)',driver:'sets those answers on the page (needs tool calling and image input)'};
 function roleCard(n,r){
-  return `<div class="card" data-role="${n}"><h4>${n}${ROLE_HINTS[n]?` <span style="color:var(--mut);font-weight:normal;font-size:12px">${ROLE_HINTS[n]}</span>`:''}</h4>
+  return `<div class="card" data-role="${n}"><h4>${n}${isHelper(n)?` <span style="color:var(--mut);font-weight:normal;font-size:12px">the applicant's helper</span>`:''}</h4>
     <div class="row">${modelField(r,n)}
-      <select data-f="effort" style="flex:0 0 ${HELPERS.includes(n)?150:100}px" title="Effort">${HELPERS.includes(n)?`<option value=""${r.effort?'':' selected'}>${FOLLOW}</option>`:''}${opts(cfg.efforts,r.effort)}</select></div>${n==='applicant'?retryRow(cfg.retry):''}</div>`}
+      <select data-f="effort" style="flex:0 0 ${isHelper(n)?150:100}px" title="Effort">${isHelper(n)?`<option value=""${r.effort?'':' selected'}>${FOLLOW}</option>`:''}${opts(cfg.efforts,r.effort)}</select></div>${n==='applicant'?retryRow(cfg.retry):''}</div>`}
 async function loadModels(){
   const box=$('models-msg');if(box)box.textContent='Loading models...';
   try{models=await api('/api/settings/models')}catch(err){models={ok:false,models:[],error:err.message}}
@@ -508,7 +507,7 @@ $('role-cards').onclick=async e=>{
     let h=`<div>${m(r.endpoint.ok,'endpoint')} ${r.endpoint.ok?r.endpoint.models_count+' models listed':esc(r.endpoint.error)}</div>`;
     for(const [n,x] of Object.entries(r.roles)){
       h+=`<div><b>${esc(n)}</b> ${esc(x.model)}: ${m(x.tool_calling,'tool calling')} ${m(x.image_input,'image input')}`
-        +(/^(applicant|driver)/.test(n)&&!(x.tool_calling&&x.image_input)?' <span class="no"><b>this role needs both</b></span>':'')+(x.error?` <span class="no">${esc(x.error)}</span>`:'')+'</div>'}
+        +(/^applicant/.test(n)&&!(x.tool_calling&&x.image_input)?' <span class="no"><b>this role needs both</b></span>':'')+(x.error?` <span class="no">${esc(x.error)}</span>`:'')+'</div>'}
     if(!Object.keys(r.roles).length)h+='<div class="no">No role has a model set.</div>';
     box.innerHTML=h;
   }catch(err){box.innerHTML=`<span class="no">${esc(err.message)}</span>`}

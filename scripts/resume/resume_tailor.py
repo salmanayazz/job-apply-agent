@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tailor the resume to one posting: the tools the resume tailoring agent (prompts/resume_tailor_prompt.md) works with.
+"""Tailor the resume to one posting: the tools the resume tailoring agents (prompts/resume_tailor_prompt.md for Hermes, prompts/pipeline_tailor_prompt.md for the pipeline) work with.
 
   resume_tailor.py posting <listing URL>      print the posting text (title, summary, responsibilities, qualifications) read over curl
   resume_tailor.py variants                   list the bullets that are versions of the same statement

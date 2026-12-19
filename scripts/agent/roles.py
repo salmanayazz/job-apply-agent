@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
-"""The pipeline's agents: screener, tailor and applicant, plus the applicant's two helpers, answerer and driver.
+"""The pipeline's agents: screener, tailor and applicant, plus the applicant's helper, the answerer.
 
 Each role is a Pydantic AI agent made from its prompt file (prompts/), its tools (tools.py), a typed output, a request
 limit and a wall-clock limit. run_role() runs one and never raises: it returns a Result with the output or the error.
 
   screener   prompts/screener_prompt.md          decides queue or reject for one listing (graduation, degree, preferences)
-  tailor     prompts/resume_tailor_prompt.md     makes the tailored resume copy and validates it
-  applicant  prompts/application_prompt.md       the navigator: opens the listing, signs in, moves between pages, submits
+  tailor     prompts/pipeline_tailor_prompt.md   makes the tailored resume copy and validates it
+  applicant  prompts/navigator_prompt.md         the navigator: opens the listing, signs in, moves between pages, submits
   answerer   prompts/answerer_prompt.md          decides the answer to every question on one form page (no browser)
-  driver     prompts/driver_prompt.md            sets those answers on the page with the browser scripts
-The applicant calls the answerer and the driver through its fill_page tool (fill_page.py); they share its usage limits and run log.
+The applicant calls the answerer through its decide_answers tool (fill_page.py); it shares the applicant's usage limits and run log.
 """
 import asyncio
 import dataclasses
@@ -29,13 +28,12 @@ import fill_page  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 
 PROMPTS = os.path.join(config.REPO, 'prompts')
-PROMPT_FILES = {'screener': 'screener_prompt.md', 'tailor': 'resume_tailor_prompt.md', 'applicant': 'application_prompt.md',
-                'answerer': 'answerer_prompt.md', 'driver': 'driver_prompt.md'}
+PROMPT_FILES = {'screener': 'screener_prompt.md', 'tailor': 'pipeline_tailor_prompt.md', 'applicant': 'navigator_prompt.md',
+                'answerer': 'answerer_prompt.md'}
 # Model requests allowed and wall-clock seconds per run (the applicant's budget.py clock is 15 minutes). The answerer's
-# and driver's limits are per call; fill_page also caps them by what the applicant has left. A page takes one answerer
-# call and up to three driver calls, so the applicant's time covers several pages.
-LIMITS = {'screener': (15, 300), 'tailor': (80, 1200), 'applicant': (300, 2700), 'answerer': (20, 150), 'driver': (40, 240)}
-SUB_CONTEXT_TOKENS = 60000  # context budget of the answerer and driver (they start fresh on every page)
+# limits are per call; decide_answers also caps them by what the applicant has left. A page takes one answerer
+# call (and again if the page changes), so the applicant's time covers several pages.
+LIMITS = {'screener': (15, 300), 'tailor': (80, 1200), 'applicant': (300, 2700), 'answerer': (20, 150)}
 
 
 class ScreenerOut(BaseModel):
@@ -86,17 +84,7 @@ class AnswererOut(BaseModel):
     problems: list[Problem] = []
 
 
-class DriverResult(BaseModel):
-    ref: str
-    status: Literal['done', 'failed']
-    note: str = Field(default='', description='what was done, or what went wrong')
-
-
-class DriverOut(BaseModel):
-    results: list[DriverResult]
-
-
-OUTPUTS = {'screener': ScreenerOut, 'tailor': TailorOut, 'applicant': ApplicantOut, 'answerer': AnswererOut, 'driver': DriverOut}
+OUTPUTS = {'screener': ScreenerOut, 'tailor': TailorOut, 'applicant': ApplicantOut, 'answerer': AnswererOut}
 
 
 @dataclasses.dataclass
@@ -119,15 +107,16 @@ def prompt_text(role):
 
 
 def context_tokens(role):
-    """The history budget of a role: the Settings value for the applicant, a smaller fixed one for its helpers, else None."""
-    if role == 'applicant':
-        return llm_settings.pipeline()['context_tokens']
-    return SUB_CONTEXT_TOKENS if role in ('answerer', 'driver') else None
+    """The history budget of a role: the Settings value for the applicant, else the default."""
+    return llm_settings.pipeline()['context_tokens'] if role == 'applicant' else None
 
 
 def history_kwargs(role='screener'):
-    """Agent keyword arguments that install the history processor (history.py)."""
+    """Agent keyword arguments that install the history processor (history.py); none for a role without tools, whose
+    context never grows."""
     from pydantic_ai.capabilities import ProcessHistory
+    if not tools.tools_for(role):
+        return {}
     budget = context_tokens(role)
     return {'capabilities': [ProcessHistory(history.make_processor(**({'token_budget': budget} if budget else {})))]}
 
@@ -164,9 +153,9 @@ def model_label(role, model, variant=''):
 
 def run_role(role, task, model=None, settings=None, seconds=None, variant='', helpers=None, runner=None, row=None):
     """Run a role on a task. Returns a Result; an error (model, limit, timeout, bad output) is in Result.error.
-    variant 'retry' runs the applicant, and its answerer and driver, on the retry model. row: the listing, for
-    fill_page. The run is logged as it goes (agent_log.py). helpers ({'answerer': model, 'driver': model}) and runner
-    (replaces how fill_page runs browser scripts) are for the selftests."""
+    variant 'retry' runs the applicant, and its answerer, on the retry model. row: the listing, for
+    decide_answers. The run is logged as it goes (agent_log.py). helpers ({'answerer': model}) and runner
+    (replaces how the page tools run browser scripts) are for the selftests."""
     from pydantic_ai import UsageLimits
     requests, secs = LIMITS[role]
     t0 = time.time()

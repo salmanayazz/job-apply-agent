@@ -45,6 +45,7 @@ def fake_read(sid, hours):
 
 
 real_read = collect.read_source
+real_run_simplify = collect.run_simplify
 collect.read_source = fake_read
 scr = os.environ['JOB_APPS_SCRATCH']
 for f in ('discord.tsv', 'jr_us.tsv'):
@@ -74,5 +75,30 @@ for sid in ('simplify', 'simplify-issue', 'jobright-ca', 'linkedin'):
 check('exit 2 when every source that is on failed', collect.main(['--no-queue']) == 2)
 check('build_queue reads every file collect writes', all(
     f in open(config.script('build_queue.py')).read() for f, _ in collect.FILES.values()))
+# --hours: Simplify's README ages are whole days (24 h = 0d only; 168 h = 0d..6d)
+cmds = []
+collect.run = lambda cmd, limit: (cmds.append(cmd), (0, '', ''))[1]
+real_run_simplify(10, 24)
+real_run_simplify(10, 168)
+check('Simplify README ages follow --hours', cmds[1][-1] == '0d' and cmds[3][-1] == '0d,1d,2d,3d,4d,5d,6d', cmds)
+# --newest-first: posted time alone decides the order; the default keeps CANADA first
+import build_queue  # noqa: E402
+for sid in ('simplify', 'simplify-issue', 'jobright-ca', 'linkedin'):
+    sources.set_enabled(sid, True)
+for f in collect.FILES.values():
+    if os.path.exists(os.path.join(scr, f[0])):
+        os.remove(os.path.join(scr, f[0]))
+with open(os.path.join(scr, 'jr_us.tsv'), 'w') as fh:
+    fh.write('NewUS\tSoftware Intern\tAustin, TX\tOnsite\t2026-11-27T10:00Z\t1.0\thttps://jobright.ai/jobs/info/aaa\tx\n')
+with open(os.path.join(scr, 'jr_ca.tsv'), 'w') as fh:
+    fh.write('OldCA\tSoftware Intern\tToronto, ON\tOnsite\t2026-11-26T10:00Z\t25.0\thttps://jobright.ai/jobs/info/bbb\tx\n')
+sys.stdout = open(os.devnull, 'w')
+build_queue.main()
+first = open(build_queue.OUT).read().split('\n')[0].split('\t')[2]
+build_queue.main(newest_first=True)
+second = open(build_queue.OUT).read().split('\n')[0].split('\t')[2]
+sys.stdout = sys.__stdout__
+check('default queue order: CANADA first', first == 'OldCA', first)
+check('--newest-first: newest first, CANADA not grouped', second == 'NewUS', second)
 print('OK: 0 failed' if not bad else 'FAILED: %d' % bad)
 sys.exit(1 if bad else 0)

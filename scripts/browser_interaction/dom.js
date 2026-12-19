@@ -34,7 +34,8 @@
  const buttons = [], questions = [], errors = [], seen = new Set(), choiceBtns = new Set();
  let hidden = 0;   // clickables left out of the default list (see AREA)
  const withValues = off[3] === 'answers';   // cdp_dom.py --answers: also read what each field shows (never passwords)
- const showAll = off[4] === 'all';          // cdp_dom.py --all: list every clickable
+ const showAll = off[4] === 'all' || off[4] === 'plain';   // cdp_dom.py --refs --all: list every link
+ const plain = off[4] === 'plain';          // plain cdp_dom.py (no --refs): the unfiltered list, question controls included
  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
  // Stable refs: every listed element gets data-agent-ref="eN" and keeps it on later inspections (ref.js).
  const refOf = __REF_OF__;
@@ -55,9 +56,34 @@
    }
    return clean(e.getAttribute('aria-label') || e.placeholder || e.name || '').slice(0, 160); };
  const optText = e => clean((e.labels && e.labels[0] && e.labels[0].innerText) || e.getAttribute('aria-label') || e.value);
- const reqd = e => !!(e.required || e.getAttribute('aria-required') === 'true');
+ const reqd = e => !!(e.required || e.getAttribute('aria-required') === 'true' || (e.closest && e.closest('[aria-required=true],[data-required=true]'))
+   || (e.labels && e.labels[0] && e.labels[0].querySelector('[class*=required i],[class*=asterisk i]')));
+ const STAR = /\s*\.?\s*\*+\s*$/;   // a trailing * is the page's required mark: dropped from the label, the question is required
  const FILE_NAME = /[\w\-.()]+\.(pdf|docx?|rtf|txt|odt)\b/gi;
+ const HAS_FILE_NAME = /[\w\-.()]+\.(pdf|docx?|rtf|txt|odt)\b/i;
  const REMOVE_CTL = /\b(remove|delete)\b/i;
+ // A file question's label: its own label, else the first plain text of its slot. Button text, file names and
+ // uploaded items (anything beside a remove control) and status messages are never the question.
+ const fileLabel = e => {
+   const own = clean(e.labels && e.labels[0] ? e.labels[0].innerText : e.getAttribute('aria-label'));
+   if (own) return own.slice(0, 160);
+   let sec = null;
+   for (let c = e.parentElement, i = 0; i < 8 && c; i++, c = c.parentElement) {
+     if (c.querySelectorAll('input[type=file]').length > 1 || clean(c.innerText).length > 700) break;
+     sec = c;
+   }
+   if (!sec) return '';
+   const isRemove = b => REMOVE_CTL.test(clean(b.innerText || b.getAttribute('aria-label') || b.title));
+   const w = sec.ownerDocument.createTreeWalker(sec, NodeFilter.SHOW_TEXT);
+   for (let n; (n = w.nextNode());) {
+     const t = clean(n.nodeValue), p = n.parentElement;
+     if (t.replace(/[^a-z]/gi, '').length < 3 || !p || HAS_FILE_NAME.test(t)) continue;
+     if (p.closest('button,[role=button],a,[aria-live],[role=status],[role=alert],script,style')) continue;
+     let item = false;
+     for (let a = p; a && a !== sec && !item; a = a.parentElement) item = [...a.querySelectorAll('button,[role=button],a')].some(isRemove);
+     if (!item) { const h = p.closest('label,legend'); return clean(h ? h.innerText : t).slice(0, 160); }   // a label's own mark (*) stays in
+   }
+   return ''; };
  // A file question's slot: the tightest ancestor holding this file input and no other, with its text.
  const fileShown = (e, lab) => {   // -> {text, attached}: the attached file's name, else the slot's text minus the label
    if (e.files && e.files.length) return {text: [...e.files].map(f => f.name).join(', '), attached: true};
@@ -124,7 +150,7 @@
      const fileInfo = e.type === 'file' ? fileShown(e, lab) : {text: '', attached: false}, fileName = fileInfo.text;
      const filled = e.type === 'file' ? fileInfo.attached || /\.\w{2,5}\b/.test(fileName) : e.tagName === 'BUTTON' ? !/^(select one|select|choose|--|)$/i.test((e.innerText || '').trim()) : e.type === 'checkbox' ? e.checked : (inMulti(e) ? shownVal(e).length > 0 : (e.value || '').length > 0 || shownVal(e).length > 0);
      const shown = secret || e.type === 'checkbox' ? '' : e.type === 'file' ? fileName : (e.tagName === 'SELECT' ? [...e.selectedOptions].map(o => clean(o.text)).join(', ') : clean(shownVal(e) || e.value).slice(0, 300));
-     let label = e.type === 'checkbox' ? clean((e.labels && e.labels[0] && e.labels[0].innerText) || questionOf(e)).slice(0, 160) : (questionOf(e, shown) || lab);
+     let label = e.type === 'file' ? (fileLabel(e) || questionOf(e, shown) || lab) : e.type === 'checkbox' ? clean((e.labels && e.labels[0] && e.labels[0].innerText) || questionOf(e)).slice(0, 160) : (questionOf(e, shown) || lab);
      if (trap) label += ' (TRAP FIELD: never fill)';
      const q = Object.assign({}, base, {label: label, type: type, filled: filled});
      if (e.tagName === 'SELECT') {   // a native select lists its own options; picking needs no ref
@@ -158,7 +184,7 @@
    // CLICKABLES: action controls by default (buttons and button-like elements, anything in a form, dialog or main
    // area, every element of an embedded frame); other links are only counted. Location and role only, never words.
    for (const e of D.querySelectorAll(SEL)) {
-     if (seen.has(e) || !vis(e) || choiceBtns.has(e) || e.matches('button[aria-haspopup=listbox]')) continue;   // those are listed as questions
+     if (seen.has(e) || !vis(e) || (!plain && (choiceBtns.has(e) || e.matches('button[aria-haspopup=listbox]')))) continue;   // those are listed as questions
      const isField = e.tagName === 'INPUT' && !/^(submit|button|reset)$/i.test(e.type || '') || e.tagName === 'TEXTAREA' || e.tagName === 'SELECT';
      const t = ((isField ? '' : (e.innerText || e.value)) || e.getAttribute('aria-label') || e.title || '').trim().replace(/\s+/g, ' ').slice(0, 80);
      if (!t) continue;
@@ -185,6 +211,7 @@
    }
  }
  // what each field shows, for the answers file: groups with nothing chosen and secret fields are left out
+ for (const q of questions) if (STAR.test(q.label)) { q.label = q.label.replace(STAR, ''); q.required = true; }
  const answers = withValues ? questions.filter(q => q.value !== undefined && !(/^(radio|checkbox)$/.test(q.type) && q.options.length && !q.value))
    .map(q => ({label: q.label, value: q.value, required: q.required, type: q.type})) : [];
  return {url: location.href, title: document.title, visibility: document.visibilityState, questions: questions.slice(0, 100), errors: errors.slice(0, 20), answers: answers.slice(0, 150), hidden: hidden,

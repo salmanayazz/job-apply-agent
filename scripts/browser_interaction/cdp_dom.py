@@ -2,27 +2,31 @@
 """READ-ONLY DOM inspector for the agent browser (see browser.py). It never clicks, types, scrolls or navigates.
 
 Usage:
-  cdp_dom.py [--tab N]  report on the active tab (or tab N / tab id): url, title, scroll state, QUESTIONS (every form
-                        question with its control and options) and CLICKABLE ELEMENTS (action controls)
-  cdp_dom.py --all      also list every other visible link/clickable (default: only buttons, button-like elements and
-                        anything in a form, dialog or main area; the rest is counted in one line)
+  cdp_dom.py [--tab N]  report on the active tab (or tab N / tab id): url, title, scroll state, EVERY visible clickable
+                        element (links, buttons, custom button elements; no keyword filter, YOU decide which one is the
+                        apply or next control), FIELDS (label | type | required | filled), CHOICE BUTTONS (Yes/No rows)
+  cdp_dom.py --refs     the same page with a ref on every element: QUESTIONS (every form question with its control and
+                        options) and CLICKABLE ELEMENTS (action controls only; the other links are counted in one line)
+  cdp_dom.py --refs --all   also list every other visible link/clickable (default: only buttons, button-like elements
+                        and anything in a form, dialog or main area)
   cdp_dom.py --text [--text-limit N]   also print the page text (eligibility wording, confirmation or error messages),
                         every frame's text included, up to N characters per frame (default 8000)
   cdp_dom.py --tabs     list all open tabs (title and url)
-  cdp_dom.py --answers  also print each question's shown value (whoever filled it), and save them to the
+  cdp_dom.py --answers  also print each field's question and the value it SHOWS (whoever filled it), and save them to the
                         listing's answers file for review (answers.py). Run it on every form page before Next or Submit.
                         Passwords, codes and ID numbers are never read or saved.
   cdp_dom.py --no-save  with --answers: do not save the snapshot (use it for reads between actions; the last
                         read before leaving the page is the one to save)
   cdp_dom.py --json [--answers]   one JSON object instead of text:
                         {url, title, questions: [{ref, label, type, required, filled, invalid, trap (only when true),
-                        multiple (native select), value (only with --answers; a file question shows its file name),
+                        multiple (native select), popup (inside an open popup), value (only with --answers; a file question shows its file name),
                         options: [{ref, text, selected}]}], actions: [{ref, text, tag, disabled, in_viewport}],
                         errors: [...], captcha: [{state, vendor, host}]}; a failure prints {"error": "..."} and exits 2.
                         Question types include text, textarea, checkbox, radio, file, select (native; its options are
                         listed, no ref needed), dropdown (a button that opens a list) and combobox (a typed, searchable list).
 
-Refs: every listed element carries a stable ref (attribute data-agent-ref) that cdp_act.py takes as `--ref`.
+Refs (--refs and --json; plain output has none): every listed element carries a stable ref (attribute
+data-agent-ref, set in every mode) that cdp_act.py takes as `--ref`.
 Top-frame refs are `eN`; an element in an iframe is `f<K>:eN`, K = the frame's index in the page's frame list
 (the top frame is 0). Refs stay the same across inspections while the element lives; after the page changes, a
 ref that no longer exists gives "ref ... is gone" and the page must be inspected again.
@@ -136,7 +140,7 @@ def ref_in(k, ref):
     return ref if not k or not ref else 'f%d:%s' % (k, ref)
 
 
-def inspect(page, mode='', show_all=False):
+def inspect(page, mode='', show_all=False, plain=False):
     """Run dom.js in every visible frame. Returns a dict: info (top frame), actions, questions, hidden (count of
     clickables left out), unreadable (frame urls), nested (frames read), errors, texts [(frame tag, text)], answers,
     captchas. The contents of hidden or invisible-mode CAPTCHA frames are left out, since nothing in them is on screen.
@@ -155,7 +159,7 @@ def inspect(page, mode='', show_all=False):
         if off is None:
             continue
         try:
-            r = fr.evaluate(JS, off + [top_h, mode, 'all' if show_all else ''])
+            r = fr.evaluate(JS, off + [top_h, mode, 'plain' if plain else 'all' if show_all else ''])
         except Exception:
             if fr.url and not fr.url.startswith('about:'):
                 out['unreadable'].append(fr.url[:160])
@@ -221,7 +225,7 @@ def as_json(r, with_values):
         if with_values and q.get('value') is not None:
             d['value'] = q['value']
         d['options'] = [{'ref': o['ref'], 'text': o['text'], 'selected': o['selected']} for o in q['options']]
-        for k in ('trap', 'multiple'):
+        for k in ('trap', 'multiple', 'popup'):
             if q.get(k):
                 d[k] = True
         questions.append(d)
@@ -250,7 +254,8 @@ def run(sess, argv):
     except RuntimeError as e:
         return fail(str(e))
     with_values = '--answers' in argv
-    r = inspect(page, 'answers' if with_values else '', '--all' in argv)
+    plain = as_text and '--refs' not in argv
+    r = inspect(page, 'answers' if with_values else '', '--all' in argv, plain)
     info = r['info']
     if info is None:
         return fail('could not read the page (still loading or crashed)')
@@ -264,6 +269,39 @@ def run(sess, argv):
     print('TITLE: ' + info['title'])
     print('READY: %s  scrollY=%d  page_height=%d  viewport_height=%d  at_bottom=%s' % (
         info['ready'], info['scrollY'], info['page_height'], info['viewport_height'], info['at_bottom']))
+    if plain:
+        print_plain(r)
+    else:
+        print_refs(r, with_values)
+    print_rest(page, r, with_values, argv, info)
+    return 0
+
+
+def print_plain(r):
+    """The plain report: every clickable, then FIELDS and CHOICE BUTTONS."""
+    print('CLICKABLE ELEMENTS (text | tag | in_viewport | disabled | x,y | scroll_needed_px | href), all visible ones, unfiltered:')
+    for b in r['actions']:
+        print('  %s%s | %s | %s | %s | %d,%d | %d | %s' % (b['text'], b['frame'], b['tag'], b['in_viewport'], b['disabled'], b['x'], b['y'], b['scroll_needed_px'], b['href']))
+    if not r['actions']:
+        print('  (none found)')
+    print('FIELDS (label | type | required | filled):')
+    rows = [q for q in r['questions'] if q['type'] != 'buttons']
+    for q in rows:
+        label = q['label'] + (' [in popup]' if q.get('popup') else '') + (' [INVALID]' if q['invalid'] else '') + q['frame']
+        typ = ('select-multiple' if q.get('multiple') else 'select-one') if q['type'] == 'select' else q['type']
+        print('  %s | %s | %s | %s' % (label, typ, q['required'], q['filled']))
+    if not rows:
+        print('  (none)')
+    choices = [q for q in r['questions'] if q['type'] == 'buttons']
+    if choices:
+        print('CHOICE BUTTONS (question | options; [SELECTED] = chosen, [?] = the page shows no selected state, confirm with a screenshot):')
+        for q in choices:
+            print('  %s%s | %s' % (q['label'], q['frame'], ' / '.join(
+                o['text'] + (' [SELECTED]' if o['selected'] else ' [?]' if o['selected'] is None else '') for o in q['options'])))
+
+
+def print_refs(r, with_values):
+    """The --refs report: QUESTIONS with refs, then the action controls."""
     print('QUESTIONS (ref | question | type | required | filled%s; options indented below; a `-` ref = pick an option by its ref; '
           '[SELECTED] = chosen, [?] = the page shows no selected state, confirm with a screenshot; cdp_act.py takes --ref):'
           % (' | value' if with_values else ''))
@@ -278,7 +316,12 @@ def run(sess, argv):
     if not r['actions']:
         print('  (none found)')
     if r['hidden']:
-        print('  +%d other links/clickables hidden (--all to list)' % r['hidden'])
+        print('  +%d other links/clickables hidden (--refs --all to list)' % r['hidden'])
+
+
+def print_rest(page, r, with_values, argv, info):
+    """The sections both reports share: errors, CAPTCHA, iframe notes, answers, page text."""
+    refs = '--refs' in argv
     if r['errors']:
         print('ERROR / VALIDATION MESSAGES SHOWN:')
         for e in r['errors']:
@@ -303,7 +346,8 @@ def run(sess, argv):
             print('  not shown: %s is on the page but shows no challenge (invisible mode, or parked off-screen); its '
                   'frames are left out above. Not a stop: carry on; it may show a challenge after Next or Submit.' % v)
     if r['nested']:
-        print('NOTE: %d iframe(s) were read; their items are tagged [in iframe <host>] and their refs start with f<K>:' % r['nested'])
+        print('NOTE: %d iframe(s) were read; their items are tagged [in iframe <host>]%s' % (
+            r['nested'], ' and their refs start with f<K>:' if refs else ''))
     if r['unreadable']:
         print('IFRAMES (could not be read): ' + ' ; '.join(r['unreadable']))
     if with_values:

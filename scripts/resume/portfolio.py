@@ -23,6 +23,20 @@ RESUME_PDF = os.path.join(DIR, 'resume.pdf')
 PROFILE = os.path.join(DIR, 'applicant_profile.txt')
 TRANSCRIPT = os.path.join(DIR, 'SFU_TSCRPT_U.pdf')
 
+# Documents besides the resume that can go into an upload slot: name -> (file, words that name it in a form label).
+DOCUMENTS = {'transcript': (TRANSCRIPT, ('transcript', 'academic record', 'grade report'))}
+
+
+def documents():
+    """{name: path} of the DOCUMENTS whose file exists."""
+    return {name: path for name, (path, _) in DOCUMENTS.items() if os.path.isfile(path)}
+
+
+def document_for(label):
+    """The name of the document a form label asks for (a DOCUMENTS entry), or ''."""
+    label = (label or '').lower()
+    return next((name for name, (_, words) in DOCUMENTS.items() if any(w in label for w in words)), '')
+
 
 def tex_to_text(tex):
     """LaTeX source to readable text: comments dropped (a line commented out is not on the resume), commands removed,

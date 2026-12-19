@@ -43,6 +43,7 @@ DATA = os.environ.get('JOB_APPS_DATA_DIR') or config.DATA_DIR
 DB = os.path.join(DATA, 'pipeline.db')
 STATES = ('new', 'screening', 'queued', 'rejected', 'tailoring', 'applying', 'done')
 SCREEN_TRIES = 3          # LLM failures before a listing is queued without the LLM's say
+SCREEN_WORKERS = 4       # listings screened at once (screener_step claims its row under BEGIN IMMEDIATE, so workers never share one)
 IDLE_SECONDS = 30
 BLOCKER_BACKOFF = 15 * 60  # wait after a run-wide blocker (bad key, model unreachable, browser will not start)
 BLOCKER_PING_EVERY = 6 * 3600
@@ -586,7 +587,8 @@ def run():
     recover()
     log('pipeline started (paused=%s)' % llm_settings.pipeline()['paused'])
     threads = [threading.Thread(target=loop, args=a, daemon=True) for a in (
-        ('collector', collector_step, stop), ('screener', screener_step, stop, True),
+        ('collector', collector_step, stop),
+        *(('screener %d' % (i + 1), screener_step, stop, True) for i in range(SCREEN_WORKERS)),
         ('applier', lambda: applier_step(stop), stop, True), ('digest', digest_step, stop))]
     for t in threads:
         t.start()

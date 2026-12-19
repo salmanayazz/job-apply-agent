@@ -107,6 +107,8 @@ WDFILE = """<!doctype html><title>WDFILE</title><body><main>
  <div id=list><div><span>resume.pdf</span> <button type=button aria-label="Delete resume.pdf">Delete</button></div></div></div></div>
 <div id=s2><div>Cover letter</div><div><button id=sel2 type=button>Select files</button><input type=file id=h2 style="position:absolute;width:1px;height:1px;opacity:0"></div></div>
 <p id=plain>Not a file slot</p>
+<div id=s5><div><label>Please upload your college/university transcript.<span aria-hidden=true>*</span></label></div><div><div>Drop files here</div><div>or</div><button id=sel5 type=button>Select files</button><input type=file id=h5 style="position:absolute;width:1px;height:1px;opacity:0"></div>
+ <div id=up5><div><span>x.pdf</span> <span>650 B</span> <span>Successfully Uploaded!</span> <button type=button aria-label="Delete x.pdf">Delete</button></div></div></div>
 <div id=s3><div>Transcript</div><div><div><button id=sel3 type=button>Select files</button><input type=file id=h3 style="position:absolute;width:1px;height:1px;opacity:0"></div>
  <ul id=lst><li><span>Transcript upload</span> <button type=button>Remove</button></li></ul></div></div>
 </main><nav><input id=navq aria-label="Site search"></nav></body>"""
@@ -151,8 +153,10 @@ try:
     T.check('upload reaches a file input inside a same-origin iframe', rc == 0 and '1 file' in o, o)
     dom = tab.dom()
     T.check('inspector lists shadow-root fields, dropdown triggers and iframe fields', 'Given name' in dom and 'dropdown' in dom and 'Frame email [in iframe' in dom, dom[-600:])
-    m = re.search(r'\n  e\d+ \| Degree \|[^\n]*', dom)
+    m = re.search(r'\n  e\d+ \| Degree \|[^\n]*', tab.dom('--refs'))
     T.check('inspector reports the react-select Degree as filled', m and m.group(0).strip().endswith('filled=True'), m.group(0) if m else dom[-300:])
+    m = re.search(r'\n  Degree \| [^\n]*', dom)
+    T.check('plain output lists the Degree field in the FIELDS format (label | type | required | filled)', m and m.group(0).strip().endswith('| True'), m.group(0) if m else dom[-300:])
 
     r2 = T.open(RUN2)
     rc, o = r2.act('upload', '--sel', '#dz', '--file', up)
@@ -189,10 +193,14 @@ try:
     T.check('--near alone finds the controls of that question', rc == 0 and r2.js("[...document.querySelectorAll('._active_q1')].map(b => b.innerText).join(',')") == 'Yes,No', o)
     rc, o = r2.act('check', '--label', 'No', '--near', 'question that is not on the page')
     T.check('--near text that is not on the page matches nothing (no guess)', rc == 1 and 'no visible element' in o, o)
-    dom = r2.dom()
+    dom = r2.dom('--refs')
     T.check('inspector lists Yes/No button rows as questions with each option, its ref and the selected one',
             re.search(r'\n  - \| Do you require visa sponsorship now or in the future\? \| buttons[^\n]*\n      e\d+ \| Yes \[SELECTED\]\n      e\d+ \| No\n', dom)
             and re.search(r'legally authorized to work in Canada\? \| buttons[^\n]*\n      e\d+ \| Yes\n      e\d+ \| No \[SELECTED\]\n', dom), dom[-900:])
+
+    plain = r2.dom()
+    T.check('plain output lists Yes/No rows under CHOICE BUTTONS as `question | Yes [SELECTED] / No`',
+            re.search(r'CHOICE BUTTONS[^\n]*\n(?:  [^\n]*\n)*?  Do you require visa sponsorship now or in the future\? \| Yes \[SELECTED\] / No\n', plain), plain[-900:])
 
     w = T.open(WDQ)
     rc, o = w.act('dropdown', '--label', 'require sponsorship', '--value', 'Yes')
@@ -248,13 +256,24 @@ try:
             rc == 0 and [x['text'] for x in d.get('options', [])] == ['Home', 'Mobile', 'Work'] and d.get('n') == 3 and d.get('left_open') is True
             and all(re.match(r'^e\d+$', x['ref']) for x in d['options']), o)
 
+    dd2 = T.open(DDREF)
+    rc, o = dd2.act('dropdown', '--sel', '#dd', '--list')
+    T.check('dropdown --list (no --ref) prints `options (N): [...]` with no refs and leaves nothing open (old behaviour)',
+            rc == 0 and re.search(r'options \(3\): \[.*Mobile', o) and 'left open' not in o and not re.search(r'\n  e\d+ \|', o), o)
+
     wf = T.open(WDFILE)
-    jq = json.loads(wf.dom('--json'))['questions']
+    jq = json.loads(wf.dom('--json', '--answers'))['questions']
     fq = [q for q in jq if q['type'] == 'file']
     T.check('file question: uploaded file listed beside the drop zone is shown and counts as filled',
-            len(fq) == 3 and fq[0]['filled'] and 'resume.pdf' in json.dumps(fq[0]) and not fq[1]['filled'] and fq[2]['filled'], fq)
+            len(fq) == 4 and fq[0]['filled'] and 'resume.pdf' in json.dumps(fq[0]) and not fq[1]['filled'] and fq[3]['filled'], fq)
+    tq = next((q for q in fq if 'transcript' in q['label'] and 'x.pdf' in q.get('value', '')), None)
+    T.check('file question: label is the question text (no star, no uploaded-file text), required, filled, value is the file name',
+            tq and tq['label'] == 'Please upload your college/university transcript' and tq['required'] and tq['filled'], fq)
     T.check('questions inside nav/header chrome are left out', not any('Site search' in q['label'] for q in jq), jq)
-    btn = next((b['ref'] for b in json.loads(wf.dom('--json'))['buttons'] if b['text'] == 'Select files'), '')
+    wf.dom('--json')
+    btn = wf.js("document.getElementById('sel').getAttribute('data-agent-ref') || ''")
+    if not btn:  # the button is not listed as a question: give it a ref the way the inspector does
+        btn = 'e88888'; wf.js("document.getElementById('sel').setAttribute('data-agent-ref', 'e88888')")
     rc, o = wf.act('upload', '--ref', btn, '--file', up)
     T.check('upload --ref on the "Select files" button uploads into its hidden input',
             rc == 0 and wf.js("document.getElementById('h1').files.length") == 1 and 'file input' in o, o)
@@ -271,6 +290,9 @@ try:
     T.check('refs in an iframe carry the frame prefix', re.match(r'^f\d+:e\d+$', fref), jq)
     rc, o = x.act('type', '--ref', fref, '--value', 'Bea')
     T.check('type by a frame ref (f<K>:eN) into a cross-origin iframe field', rc == 0 and x.js("document.getElementById('xn').value", 'localhost') == 'Bea', o)
+    wrong = 'f%d:%s' % (int(fref.split(':')[0][1:]) + 7, fref.split(':')[1])  # the frame number is stale: the ref is searched in every frame
+    rc, o = x.act('type', '--ref', wrong, '--value', 'Cy', '--clear')
+    T.check('a ref whose frame number is stale is still found in another frame', rc == 0 and x.js("document.getElementById('xn').value", 'localhost') == 'Cy', o)
     rc, o = x.act('type', '--label', 'Legal first name', '--value', 'Ann', '--clear')
     T.check('type into a cross-origin iframe field', rc == 0 and x.js("document.getElementById('xn').value", 'localhost') == 'Ann', o)
     rc, o = x.act('check', '--label', 'I accept the privacy notice')
@@ -289,7 +311,7 @@ try:
     dom = x.dom('--text')
     T.check('inspector prints validation messages and the text of a cross-origin iframe',
             'ERROR / VALIDATION MESSAGES SHOWN:\n  Resume is required [in iframe localhost]' in dom and 'PAGE TEXT [in iframe localhost]' in dom, dom[-900:])
-    T.check('browser still up and no tab closed by the tools', T.page_count() == T.before + 7)
+    T.check('browser still up and no tab closed by the tools', T.page_count() == T.before + 8)
 finally:
     srv.stop()
     T.finish()

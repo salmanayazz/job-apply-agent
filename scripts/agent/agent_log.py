@@ -165,7 +165,7 @@ class RunLog:
 
     def node(self, node, agent=''):
         """Log what a graph node of a Pydantic AI run holds: the model's text and tool calls, or the tool results.
-        agent: the helper agent that ran it (answerer, driver); its events are tagged [agent] in the same transcript."""
+        agent: the helper agent that ran it (the answerer); its events are tagged [agent] in the same transcript."""
         tag = '[%s] ' % agent if agent else ''
         try:
             parts = getattr(getattr(node, 'model_response', None), 'parts', None)

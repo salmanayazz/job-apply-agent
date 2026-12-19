@@ -255,7 +255,7 @@ check('path tricks are a 404', st == 404)
 # ---- the pipeline: settings, queue, questions ----
 st, body, _ = call('GET', '/api/settings')
 d = json.loads(body)
-check('GET /api/settings: five roles, providers, sources with poll minutes', st == 200 and set(d['roles']) == {'screener', 'tailor', 'applicant', 'answerer', 'driver'}
+check('GET /api/settings: four roles, providers, sources with poll minutes', st == 200 and set(d['roles']) == {'screener', 'tailor', 'applicant', 'answerer'}
       and 'anthropic' in d['providers'] and all('poll_minutes' in x for x in d['sources']) and d['pipeline']['paused'] is False, d)
 st, body, _ = call('POST', '/api/settings', {'provider': {'provider': 'openai-compatible', 'base_url': 'http://localhost:8000/v1',
                                                     'api_key': 'sk-do-not-show-123'},
@@ -274,12 +274,12 @@ d = json.loads(body)
 check('POST /api/settings saves the retry model, effort and all', st == 200 and d['retry'] == {'model': 'big', 'effort': 'high', 'all': True}, d)
 st, body, _ = call('POST', '/api/settings', {'retry': {'effort': 'extreme'}})
 check('a bad retry effort is a 400', st == 400, body)
-st, body, _ = call('POST', '/api/settings', {'roles': {'applicant': {'model': 'model-B', 'effort': 'low'}, 'answerer': {'model': '', 'effort': ''}, 'driver': {'model': '', 'effort': ''}},
+st, body, _ = call('POST', '/api/settings', {'roles': {'applicant': {'model': 'model-B', 'effort': 'low'}, 'answerer': {'model': '', 'effort': ''}, 'oldrole': {'model': '', 'effort': ''}},
                                             'pipeline': {'context_tokens': ''}})
 d = json.loads(body)
-check('POST /api/settings: helpers sent empty follow the applicant (shown empty), and an empty context field is the default',
+check('POST /api/settings: the helper sent empty follows the applicant (shown empty), an unknown role is ignored, and an empty context field is the default',
       st == 200 and d['roles']['answerer'] == {'model': '', 'effort': ''} and d['roles']['applicant']['model'] == 'model-B'
-      and d['pipeline']['context_tokens'] == 200000, (st, d['roles'], d['pipeline']))
+      and 'oldrole' not in d['roles'] and d['pipeline']['context_tokens'] == 200000, (st, d['roles'], d['pipeline']))
 # a retry pair: the first try FAILED, the retry APPLIED (both in round 2; no other test counts them)
 import attempt  # noqa: E402
 t1, t2 = attempt.make_id(A, '2026-11-21T12:00:00Z'), attempt.make_id(A, '2026-11-21T13:00:00Z')

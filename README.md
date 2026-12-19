@@ -14,7 +14,7 @@ A service on the VM (the pipeline, step 7) that never stops:
 4. **Applies**: an agent drives a browser on a VNC desktop, runs Simplify autofill, fixes every field, submits.
 5. **Records** the outcome, answers and page snapshots, and posts a daily digest to Discord. When it needs a fact it does not have, it asks you.
 
-Each role (screener, tailor, applicant, and the applicant's two helpers, answerer and driver) uses the LLM you choose, from any provider. The applicant only navigates (listing, sign-in, next page, submit, records); on each form page its `fill_page` tool has the answerer decide every answer in a fresh, small context with no browser, and the driver set them on the page by element refs, and then code checks that the page shows what was decided. A review UI (port 8765) shows every
+Each role (screener, tailor, applicant, and the applicant's helper, the answerer) uses the LLM you choose, from any provider. The applicant navigates (listing, sign-in, next page, submit, records) and sets the fields; on each form page its `decide_answers` tool has the answerer decide every answer in a fresh, small context with no browser, the applicant sets them on the page by element refs, and its `check_answers` tool (plain code) checks that the page shows what was decided. A review UI (port 8765) shows every
 attempt, the queue and your open questions, sets the models and limits, and lets you re-queue a job or mark ones you
 applied to by hand.
 
@@ -136,7 +136,7 @@ systemctl --user daemon-reload && systemctl --user enable --now job-apps-pipelin
 
 Then, in the review UI (step 8), open **Settings**: choose the one provider all roles share
 (Anthropic, OpenAI, Gemini, or any OpenAI-compatible endpoint such as vLLM or Ollama through its base URL) and its API key,
-save, then pick the model and effort of each role (screener, tailor, applicant, answerer, driver; the last two follow the applicant until you change them) from the dropdowns (filled from the endpoint's model list), and press **Test** on the provider card (it lists the models, then runs one tool call and one image per model: the applicant and the driver need both). Write your
+save, then pick the model and effort of each role (screener, tailor, applicant, answerer; the answerer follows the applicant until you change it) from the dropdowns (filled from the endpoint's model list), and press **Test** on the provider card (it lists the models, then runs one tool call and one image per model: the applicant needs both). Write your
 preferences (what the screener should avoid), your timezone and the digest hour (local time). The pipeline starts working at once;
 **Pause** stops screening and applying (sources keep being read).
 
@@ -182,11 +182,16 @@ Open `http://<vm>:8765` (no login; keep it on a private network).
 
 ## Moving from Hermes
 
+Prompt files, side by side. Hermes (the old setup) reads `prompts/parent_prompt.md`, `prompts/application_prompt.md` and
+`prompts/resume_tailor_prompt.md`; they are kept as they were. The pipeline reads `prompts/navigator_prompt.md`,
+`prompts/pipeline_tailor_prompt.md`, `prompts/answerer_prompt.md` and `prompts/screener_prompt.md`. Plain `cdp_dom.py`
+prints the old Hermes report; `cdp_dom.py --refs` prints the one with refs that the pipeline uses.
+
 For an existing install that ran on Hermes Agent. Run these steps on the VM, in this order.
 
 1. **Save the Hermes skills before you remove Hermes.** The skills `vm-desktop-control` and `job-portal-applications`
    exist only in the Hermes container. Copy them out and merge the rules that still apply into
-   `prompts/application_prompt.md` (site quirks go in `UI_EDGE_CASES.md`). Then remove their entry from `KNOWN_ISSUES.md`.
+   `prompts/navigator_prompt.md` (site quirks go in `UI_EDGE_CASES.md`). Then remove their entry from `KNOWN_ISSUES.md`.
 2. **Disable the Hermes cron job, but keep it.** Two runners must never apply at the same time, since they share one
    browser. Keep the job until the pipeline has run a full day cleanly.
 3. **Install the new dependencies** (from step 7):
@@ -200,7 +205,7 @@ For an existing install that ran on Hermes Agent. Run these steps on the VM, in 
    ```
 5. **Pause the pipeline, then set up the models.** Run `python3 scripts/agent/pipeline.py pause`, so it starts paused.
    Then, in the UI's **Settings**, set the provider and API key, save, pick each role's model (dropdown) and effort, and press **Test** on the provider card.
-   The applicant and the driver need both tool calling and image input. Optionally pick a stronger retry model under the applicant (see Retries below; its answerer and driver use it too). "Applicant context (tokens)" (default 200000) is how much of its own conversation the applicant keeps before older steps are summarized; the helpers start fresh on every page and keep less. Also write your preferences, your timezone and the digest hour (local time).
+   The applicant needs both tool calling and image input. Optionally pick a stronger retry model under the applicant (see Retries below; its answerer uses it too). "Applicant context (tokens)" (default 200000) is how much of its own conversation the applicant keeps before older steps are summarized; the answerer starts fresh on every page and keeps less. Also write your preferences, your timezone and the digest hour (local time).
 6. **Try one listing by hand,** watching over VNC:
    ```sh
    python3 scripts/agent/pipeline.py screen-one <listing URL> --dry-run   # screen it, record nothing

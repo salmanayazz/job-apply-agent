@@ -110,6 +110,23 @@ try:
 
     p = subprocess.run([sys.executable, config.script('browser.py'), 'status'], capture_output=True, text=True, env=T.env)
     T.check('browser.py status reports the daemon and Firefox', 'Firefox running' in p.stdout, p.stdout)
+
+    # a daemon over its memory limit restarts itself once idle (same pid, same socket) and the next command says so
+    if T.own:
+        import browser
+        browser.stop_daemon()
+        env = dict(T.env, JOB_APPS_DAEMON_MAX_RSS_MB='1', JOB_APPS_DAEMON_IDLE_S='2')  # idle 2 s, no restart for 10 s
+
+        def tabs_cmd():
+            q = subprocess.run([sys.executable, config.script('cdp_act.py'), 'tabs'], capture_output=True, text=True, env=env, timeout=120)
+            return q.returncode, q.stdout + q.stderr
+        rc1, o1 = tabs_cmd()  # starts the daemon
+        pid1 = open(browser._paths()[1]).read()
+        time.sleep(16)  # quiet long enough for the restart
+        rc, o2 = tabs_cmd()
+        pid2 = open(browser._paths()[1]).read()
+        T.check('a daemon over its memory limit restarts itself when idle and the next command says so',
+                rc1 == 0 and rc == 0 and 'restarted itself' in o2 and 'restarted itself' not in o1 and pid1 == pid2, o1 + o2)
 finally:
     slow.shutdown()
     T.finish()

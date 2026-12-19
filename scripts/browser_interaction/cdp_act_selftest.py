@@ -117,7 +117,7 @@ try:
     T.check('refs are the same across two inspections', refs1 == refs2 and len([r for r in refs1 if r]) >= 12 and len(set(r for r in refs1 if r)) == len([r for r in refs1 if r]), (refs1, refs2))
     T.check('--json has the documented keys',
             set(j1) == {'url', 'title', 'questions', 'actions', 'errors', 'captcha'}
-            and all(set(q) - {'trap', 'multiple'} == {'ref', 'label', 'type', 'required', 'filled', 'invalid', 'options'} for q in j1['questions'])
+            and all(set(q) - {'trap', 'multiple', 'popup'} == {'ref', 'label', 'type', 'required', 'filled', 'invalid', 'options'} for q in j1['questions'])
             and all(set(a) == {'ref', 'text', 'tag', 'disabled', 'in_viewport'} for a in j1['actions'])
             and all(set(o) == {'ref', 'text', 'selected'} for q in j1['questions'] for o in q['options']), j1)
     T.check('refs are digits after e, from a random per-page start (an old page\'s refs do not repeat)',
@@ -134,13 +134,19 @@ try:
     nm = next(q['ref'] for q in j1['questions'] if q['label'] == 'Full name')
     rc, out = rf.act('type', '--ref', nm, '--value', 'Ann Lee')
     T.check('type by ref', rc == 0 and rf.js("document.getElementById('nm').value") == 'Ann Lee', out)
-    txt = rf.dom()
-    T.check('text output lists QUESTIONS with refs and hides the footer and nav links',
+    txt = rf.dom('--refs')
+    T.check('--refs lists QUESTIONS with refs and hides the footer and nav links',
             'QUESTIONS' in txt and re.search(r'\n  e\d+ \| Full name \| text \| required=False \| filled=True', txt)
             and 'Form help' in txt and 'Submit' in txt and 'Careers footer' not in txt and 'Home nav' not in txt
-            and re.search(r'\+\d+ other links/clickables hidden \(--all to list\)', txt), txt)
-    allt = rf.dom('--all')
-    T.check('--all lists the hidden links too', 'Careers footer' in allt and 'Home nav' in allt and 'hidden (--all' not in allt, allt)
+            and re.search(r'\+\d+ other links/clickables hidden \(--refs --all to list\)', txt), txt)
+    allt = rf.dom('--refs', '--all')
+    T.check('--refs --all lists the hidden links too', 'Careers footer' in allt and 'Home nav' in allt and 'hidden (--refs --all' not in allt, allt)
+    old = rf.dom()
+    T.check('plain output is the old report: unfiltered CLICKABLE ELEMENTS without refs, FIELDS, CHOICE BUTTONS',
+            'QUESTIONS' not in old and 'CLICKABLE ELEMENTS (text | tag | in_viewport | disabled | x,y | scroll_needed_px | href), all visible ones, unfiltered:' in old
+            and 'Careers footer |' in old and 'Home nav |' in old and 'hidden (--' not in old
+            and 'FIELDS (label | type | required | filled):' in old and re.search(r'\n  Full name \| text \| False \| True', old)
+            and re.search(r'CHOICE BUTTONS \(question \| options;.*\n  .* \| Yes \[SELECTED\] / No\n', old) and not re.search(r'\n  e\d+ \|', old), old)
     # repeat guard: the 3rd identical action with no change warns, the first two do not
     noop = next(a['ref'] for a in j1['actions'] if a['text'] == 'Do nothing')
     outs = [rf.act('click', '--ref', noop)[1] for _ in range(3)]
@@ -157,7 +163,7 @@ try:
     # a ref the page no longer has
     rf.js("(document.getElementById('nm').remove(), 1)")
     rc, out = rf.act('type', '--ref', nm, '--value', 'x')
-    T.check('a stale ref exits 2 with a clear message', rc == 2 and ('ERROR: ref %s is gone (the page changed); run cdp_dom.py again' % nm) in out, out)
+    T.check('a stale ref exits 2 with a clear message', rc == 2 and ('ERROR: ref %s is gone (the page changed); run cdp_dom.py --refs again' % nm) in out, out)
     T.check('browser still up and no tab closed by the tools', T.page_count() == T.before + 3)
     # A dialog that opens while no command runs is answered by the browser daemon and reported by the next command.
     T.open('<title>ALERTS</title><script>setTimeout(() => alert("hi"), 200)</script>')

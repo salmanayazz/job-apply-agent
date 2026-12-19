@@ -12,7 +12,7 @@ tab is the newest one (including a tab a page opened) or the one last activated.
   goto URL                               navigate the target tab and wait for it to load
   reload                                 reload the target tab (a page that stopped responding); typed values are lost
   Every command that takes a target (click, href, type, select, check, dropdown, upload) accepts --ref eN (or
-  --ref fK:eN for an element in iframe K): the ref printed by cdp_dom.py. It names exactly one element, so use it
+  --ref fK:eN for an element in iframe K): the ref printed by cdp_dom.py --refs. It names exactly one element, so use it
   in preference to --label/--text/--nth. A ref the page no longer has prints "ref ... is gone" and exits 2: run
   cdp_dom.py again. --label/--text/--sel/--near still work.
   click  --ref eN | --text "Apply" | --sel CSS | --xy X Y   [--nth N] [--force]   (--force = script click, use when the tool says another element covers the target)
@@ -105,14 +105,15 @@ class RefGone(RuntimeError):
 REF = re.compile(r'^(?:f(\d+):)?(e\d+)$')
 
 
-def ref_scope(page, ref):
-    """(CSS selector, [(frame index, frame)]) for a --ref: eN is in the top frame, fK:eN in frame K of page.frames."""
+def ref_scope(page, ref, everywhere=False):
+    """(CSS selector, [(frame index, frame)]) for a --ref: eN is in the top frame, fK:eN in frame K of page.frames.
+    everywhere: every frame (the frames are numbered again when the page changes, so frame K may no longer hold it)."""
     m = REF.match(ref.strip())
     if not m:
-        raise RuntimeError('bad --ref %r: use the ref cdp_dom.py printed, like e14 or f2:e14' % ref)
+        raise RuntimeError('bad --ref %r: use the ref cdp_dom.py --refs printed, like e14 or f2:e14' % ref)
     k = int(m.group(1) or 0)
     frames = list(enumerate(page.frames))
-    return '[data-agent-ref="%s"]' % m.group(2), [f for f in frames if f[0] == k]
+    return '[data-agent-ref="%s"]' % m.group(2), frames if everywhere else [f for f in frames if f[0] == k]
 
 
 REF_LABEL_JS = r"""e => { const n = s => (s || '').replace(/\s+/g, ' ').trim();
@@ -130,14 +131,17 @@ def resolve(page, args):
         spec = {'sel': None, 'label': None, 'text': None, 'near': None}
         spec['sel'], frames = ref_scope(page, ref)
     found = []  # (score, in_dialog, frame order, frame, handle, n)
-    for i, fr in frames:
-        try:
-            h = track(fr.evaluate_handle(FIND_JS, spec))
-            meta = h.evaluate('r => r && {score: r.score, in_dialog: r.in_dialog, n: r.items.length}')
-        except browser.PWError:
-            continue  # detached or still loading
-        if meta:
-            found.append((meta['score'], not meta['in_dialog'], i, fr, h, meta['n']))
+    for scope in ([frames, ref_scope(page, ref, True)[1]] if ref else [frames]):  # a ref: its frame, else any frame
+        for i, fr in scope:
+            try:
+                h = track(fr.evaluate_handle(FIND_JS, spec))
+                meta = h.evaluate('r => r && {score: r.score, in_dialog: r.in_dialog, n: r.items.length}')
+            except browser.PWError:
+                continue  # detached or still loading
+            if meta:
+                found.append((meta['score'], not meta['in_dialog'], i, fr, h, meta['n']))
+        if found:
+            break
     if any(not f[1] for f in found):
         found = [f for f in found if not f[1]]  # an open popup limits matches to the popup
     if not found:
@@ -759,17 +763,20 @@ def cmd_upload(sess, args):
         frames = [fr for _, fr in scope]
     elif not sel:
         raise RuntimeError('give --ref or --sel')
-    for fr in frames:
-        try:
-            loc = fr.locator(sel)
-            n = loc.count()
-        except browser.PWError:
-            continue
-        total += n
-        if hit is None and k < n:
-            hit = (fr, loc.nth(k))
-        elif hit is None:
-            k -= n
+    for scope in ([frames, [fr for _, fr in ref_scope(p, args.ref, True)[1]]] if args.ref else [frames]):  # a ref: its frame, else any
+        for fr in scope:
+            try:
+                loc = fr.locator(sel)
+                n = loc.count()
+            except browser.PWError:
+                continue
+            total += n
+            if hit is None and k < n:
+                hit = (fr, loc.nth(k))
+            elif hit is None:
+                k -= n
+        if hit:
+            break
     if not hit and args.ref:
         raise RefGone(args.ref)
     if not hit:
@@ -1252,7 +1259,7 @@ def parser():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument('--tab', default=None, help='tab index from `tabs`, or a tab id')
     target = argparse.ArgumentParser(add_help=False, parents=[common])
-    target.add_argument('--ref', help='ref printed by cdp_dom.py (eN, or fK:eN in iframe K); names one element')
+    target.add_argument('--ref', help='ref printed by cdp_dom.py --refs (eN, or fK:eN in iframe K); names one element')
     target.add_argument('--sel')
     target.add_argument('--label')
     target.add_argument('--text')
@@ -1335,7 +1342,7 @@ def run(sess, argv):
         print('ERROR: %s' % short(e))
         return 1
     except RefGone as e:
-        print('ERROR: ref %s is gone (the page changed); run cdp_dom.py again' % e.ref)
+        print('ERROR: ref %s is gone (the page changed); run cdp_dom.py --refs again' % e.ref)
         return 2
     except RuntimeError as e:
         print('ERROR: %s' % e)
