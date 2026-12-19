@@ -31,6 +31,26 @@ HIDE = re.compile(r'password|passcode|pass code|one[- ]time|\botp\b|(verificatio
                   r'social security|\bssn\b|social insurance|\bsin\b|passport|licen[cs]e number|bank|routing|account number|cvv|card number', re.I)
 
 
+def norm(s):
+    """Lower case with single spaces."""
+    return ' '.join((s or '').lower().split())
+
+
+def same_answer(shown_text, alts):
+    """True if the shown value is one of the wanted answers: equal, or one contains the other as whole words
+    ("No" matches "No, I do not", but not "None of the above"; "Yes" never matches "No")."""
+    s = norm(shown_text)
+    for a in (norm(x) for x in alts):
+        if len(a) < 2 and a != s:
+            continue
+        if s == a:
+            return True
+        for x, y in ((a, s), (s, a)):
+            if len(x) >= 2 and re.search(r'(^|[^\w+])' + re.escape(x) + r'($|[^\w])', y):
+                return True
+    return False
+
+
 def now():
     return datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 

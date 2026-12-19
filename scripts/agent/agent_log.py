@@ -163,19 +163,21 @@ class RunLog:
         except OSError:
             pass
 
-    def node(self, node):
-        """Log what a graph node of a Pydantic AI run holds: the model's text and tool calls, or the tool results."""
+    def node(self, node, agent=''):
+        """Log what a graph node of a Pydantic AI run holds: the model's text and tool calls, or the tool results.
+        agent: the helper agent that ran it (answerer, driver); its events are tagged [agent] in the same transcript."""
+        tag = '[%s] ' % agent if agent else ''
         try:
             parts = getattr(getattr(node, 'model_response', None), 'parts', None)
             for p in parts or ():
                 kind = type(p).__name__
                 if kind == 'TextPart' and p.content.strip():
-                    self.event('model_text', text=trim(scrub(p.content)))
+                    self.event('model_text', text=tag + trim(scrub(p.content)))
                 elif kind == 'ToolCallPart':
                     args = p.args_as_dict()
                     one_time = 'gmail_otp' in str(args.get('cmd', ''))
                     self.calls[p.tool_call_id] = (p.tool_name, one_time)
-                    self.event('tool_call', name=p.tool_name,
+                    self.event('tool_call', name=tag + p.tool_name,
                                args={k: trim(scrub_cmd(v) if isinstance(v, str) else scrub(_text(v))) for k, v in args.items()})
             request = getattr(node, 'request', None)
             image = False
@@ -184,11 +186,11 @@ class RunLog:
                 if kind in ('ToolReturnPart', 'RetryPromptPart'):
                     name, one_time = self.calls.get(p.tool_call_id, (p.tool_name, False))
                     text = _text(p.content) if kind == 'ToolReturnPart' else 'retry: ' + _text(p.content)
-                    self.event('tool_result', name=name or '', text=trim(scrub(text, one_time)))
+                    self.event('tool_result', name=tag + (name or ''), text=trim(scrub(text, one_time)))
                 elif kind == 'UserPromptPart' and not isinstance(p.content, str):
                     image = image or any(not isinstance(c, str) for c in p.content)
             if image:
-                self.event('tool_result', name='image', text='[image]')
+                self.event('tool_result', name=tag + 'image', text='[image]')
         except Exception as e:  # the log must never break a run
             self.event('log_error', text=trim('%s: %s' % (type(e).__name__, e)))
 

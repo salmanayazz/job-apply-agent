@@ -11,19 +11,26 @@ tab is the newest one (including a tab a page opened) or the one last activated.
   activate / close                       bring the target tab to the front / close it
   goto URL                               navigate the target tab and wait for it to load
   reload                                 reload the target tab (a page that stopped responding); typed values are lost
-  click  --text "Apply" | --sel CSS | --xy X Y   [--nth N] [--force]   (--force = script click, use when the tool says another element covers the target)
+  Every command that takes a target (click, href, type, select, check, dropdown, upload) accepts --ref eN (or
+  --ref fK:eN for an element in iframe K): the ref printed by cdp_dom.py. It names exactly one element, so use it
+  in preference to --label/--text/--nth. A ref the page no longer has prints "ref ... is gone" and exits 2: run
+  cdp_dom.py again. --label/--text/--sel/--near still work.
+  click  --ref eN | --text "Apply" | --sel CSS | --xy X Y   [--nth N] [--force]   (--force = script click, use when the tool says another element covers the target)
   href   --text "Original Job Post" | --sel CSS                  print the link destination without clicking
-  type   --label "Email" | --sel CSS   --value "text"            [--clear]   (--clear --value "" empties the field)
+  type   --ref eN | --label "Email" | --sel CSS   --value "text"   [--clear]   (--clear --value "" empties the field)
          dates in Month/Day/Year boxes: --value with the whole date's digits (052028), filled box by box and checked;
          a native date input takes YYYY-MM-DD
   type   --label "Password" --secret password [--site HOST] [--clear]   (password chosen per site by creds.py; never printed)
   type   --label "Email" --secret email                              (JOB_EMAIL)
   key    Enter|Tab|Escape|Backspace|Delete|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|PageDown|PageUp|Home|End|Space
   scroll DY | top | bottom               DY in pixels, positive = down
-  select --label "Country" | --sel CSS   --value "Canada"        (native <select>: matches option text or value)
-  check  --label "I agree" | --sel CSS   [--off] [--near "question text"]   (checkbox / radio)
-  upload --sel "input[type=file]" --file /path/to/file [--nth N]
+  select --ref eN | --label "Country" | --sel CSS   --value "Canada"        (native <select>: matches option text or value)
+  check  --ref eN | --label "I agree" | --sel CSS   [--off] [--near "question text"]   (checkbox / radio)
+  upload --ref eN | --sel "input[type=file]"   --file /path/to/file [--nth N]
   dropdown --label "Phone Device Type" --list                     read the options first (opens, prints, closes); then pick from them
+  dropdown --ref eN --list [--json]                               same, but the list stays open and each option is printed with a ref
+                                                                  (--json: one line {n, options: [{ref, text}], left_open}):
+                                                                  pick one with `click --ref <option ref>` (key Escape closes the list)
   dropdown --label "Phone Device Type" --value "Mobile"       custom (non-native) dropdown: opens it, waits for the options, clicks the match.
                                                               --value accepts alternatives: "British Columbia|BC". On failure it prints the options it saw.
   cookies --clear DOMAIN                 delete that site's cookies (fixes a redirect loop from stale sign-in state)
@@ -33,10 +40,13 @@ tab is the newest one (including a tab a page opened) or the one last activated.
   jobright-applied                       after an APPLIED record: on the Jobright listing tab, press "Apply with autofill" (which opens
                                          Jobright's "have you applied?" popup), answer Yes, close the tab that press opened
 
+Repeat guard: the 3rd identical click/type/check/select/dropdown/upload/key in a row that changed nothing on the page
+still runs, but prints a WARNING: inspect again and pick another control or approach.
 Typed values are never echoed back; the tool reports only lengths and whether '@' arrived.
 Browser dialogs (alert/confirm/leave-page) are accepted and reported as a DIALOG line; prompts are dismissed.
 """
 import argparse
+import json
 import os
 import re
 import sys
@@ -50,8 +60,11 @@ import smooth_scroll  # noqa: E402  wheel scrolling instead of jumps; see smooth
 import metrics  # noqa: E402  success/failure event log; see metrics.py
 import answers  # noqa: E402  what was answered, for review after the fact; see answers.py
 from browser import short  # noqa: E402
+from answers import norm, same_answer  # noqa: E402  (shared with scripts/agent/fill_page.py)
 
 FIND_JS = open(config.script('find.js'), encoding='utf-8').read()
+# the shared ref function (ref.js, without its comment lines), pasted into OPTIONS_JS
+REF_JS = ''.join(l for l in open(config.script('ref.js'), encoding='utf-8').read().splitlines(True) if not l.startswith('//')).strip()
 KEYS = ['Enter', 'Tab', 'Escape', 'Backspace', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
         'PageDown', 'PageUp', 'Home', 'End', 'Space'] + list('0123456789')
 CLICK_MS = 4000
@@ -82,10 +95,42 @@ class Target:
         return browser.host_of(self.frame.url)
 
 
+class RefGone(RuntimeError):
+    """A --ref that matches nothing visible: the page changed since the last cdp_dom.py."""
+    def __init__(self, ref):
+        super().__init__(ref)
+        self.ref = ref
+
+
+REF = re.compile(r'^(?:f(\d+):)?(e\d+)$')
+
+
+def ref_scope(page, ref):
+    """(CSS selector, [(frame index, frame)]) for a --ref: eN is in the top frame, fK:eN in frame K of page.frames."""
+    m = REF.match(ref.strip())
+    if not m:
+        raise RuntimeError('bad --ref %r: use the ref cdp_dom.py printed, like e14 or f2:e14' % ref)
+    k = int(m.group(1) or 0)
+    frames = list(enumerate(page.frames))
+    return '[data-agent-ref="%s"]' % m.group(2), [f for f in frames if f[0] == k]
+
+
+REF_LABEL_JS = r"""e => { const n = s => (s || '').replace(/\s+/g, ' ').trim();
+  const t = n(e.labels && e.labels[0] ? e.labels[0].innerText : '') || n(e.getAttribute('aria-label')) || n(e.placeholder) || n(e.innerText) || n(e.name);
+  const g = e.closest('fieldset,[role=radiogroup],[role=group]');
+  const lg = g && (g.querySelector('legend') ? n(g.querySelector('legend').innerText) : n(g.getAttribute('aria-label')));
+  return ((lg ? lg + ': ' : '') + t).slice(0, 120); }"""
+
+
 def resolve(page, args):
+    ref = getattr(args, 'ref', None)
     spec = {'sel': args.sel, 'label': args.label, 'text': args.text, 'near': getattr(args, 'near', None)}
+    frames = list(enumerate(page.frames))
+    if ref:  # the ref names one element: no label, text or --near matching
+        spec = {'sel': None, 'label': None, 'text': None, 'near': None}
+        spec['sel'], frames = ref_scope(page, ref)
     found = []  # (score, in_dialog, frame order, frame, handle, n)
-    for i, fr in enumerate(page.frames):
+    for i, fr in frames:
         try:
             h = track(fr.evaluate_handle(FIND_JS, spec))
             meta = h.evaluate('r => r && {score: r.score, in_dialog: r.in_dialog, n: r.items.length}')
@@ -96,6 +141,8 @@ def resolve(page, args):
     if any(not f[1] for f in found):
         found = [f for f in found if not f[1]]  # an open popup limits matches to the popup
     if not found:
+        if ref:
+            raise RefGone(ref)
         near = getattr(args, 'near', None)
         raise RuntimeError('no visible element matches %r%s (try cdp_dom.py to list buttons and fields)' % (
             args.sel or args.label or args.text or near, ' near %r' % near if near and (args.sel or args.label or args.text) else ''))
@@ -111,6 +158,11 @@ def resolve(page, args):
             # get_property, not evaluate_handle: invisible_playwright implements no evaluate_handle on a handle
             item = track(track(h.get_property('items')).get_property(str(k)))
             info = item.evaluate('i => i.info')
+            if ref and not args.label:  # the answers file keys on a label: name the question for a ref
+                try:
+                    args.label = track(item.get_property('el')).as_element().evaluate(REF_LABEL_JS)
+                except browser.PWError:
+                    pass
             if total > 1 and args.cmd != 'click':
                 print('note: %d elements match; using #%d%s (--nth N picks another)' % (
                     total, k0, '' if not info.get('covered') else ', which another element covers'))
@@ -673,15 +725,43 @@ SLOT_JS = r"""(e) => {
 }"""
 
 
+# Marks the file input that belongs to an element: itself, one inside it, else the one in the tightest ancestor that holds
+# exactly one (a "Select files" button or drop zone whose real input is hidden). False when there is none.
+FILE_INPUT_OF_JS = r"""(e) => {
+  const F = 'input[type=file]';
+  const find = () => {
+    if (e.matches(F)) return e;
+    const inside = e.querySelectorAll(F);
+    if (inside.length === 1) return inside[0];
+    for (let c = e.parentElement, i = 0; i < 8 && c; i++, c = c.parentElement) {
+      const f = c.querySelectorAll(F);
+      if (f.length === 1) return f[0];
+      if (f.length > 1) return null;
+    }
+    return null;
+  };
+  const f = find();
+  for (const o of document.querySelectorAll('[data-cdp-file]')) o.removeAttribute('data-cdp-file');
+  if (f) f.setAttribute('data-cdp-file', '1');   // handles cannot be returned here, so the input is marked and looked up
+  return !!f;
+}"""
+
+
 def cmd_upload(sess, args):
     t, p = page_of(sess, args)
     if not os.path.isfile(args.file):
         raise RuntimeError('file not found: ' + args.file)
     k = args.nth or 0
     hit, total = None, 0
-    for fr in p.frames:
+    sel, frames = args.sel, list(p.frames)
+    if args.ref:
+        sel, scope = ref_scope(p, args.ref)
+        frames = [fr for _, fr in scope]
+    elif not sel:
+        raise RuntimeError('give --ref or --sel')
+    for fr in frames:
         try:
-            loc = fr.locator(args.sel)
+            loc = fr.locator(sel)
             n = loc.count()
         except browser.PWError:
             continue
@@ -690,12 +770,19 @@ def cmd_upload(sess, args):
             hit = (fr, loc.nth(k))
         elif hit is None:
             k -= n
+    if not hit and args.ref:
+        raise RefGone(args.ref)
     if not hit:
         raise RuntimeError('no element matches %r (searched every frame and open shadow root). If the form already shows '
-                           'the resume (a file name with Remove/Delete), it is attached: do not upload again' % args.sel)
+                           'the resume (a file name with Remove/Delete), it is attached: do not upload again' % sel)
     fr, loc = hit
     tag = ' [in iframe %s]' % browser.host_of(fr.url) if fr.parent_frame else ''
     el = track(loc.element_handle(timeout=5000))
+    if not el.evaluate(FILE_INPUT_OF_JS):
+        print('ERROR: %s %s is not a file slot (no file input inside or around it). Use the ref of a file question or its upload button '
+              'from cdp_dom.py' % ('ref' if args.ref else 'selector', args.ref or sel))
+        sys.exit(1)
+    el = track(fr.locator('[data-cdp-file]').first.element_handle(timeout=5000))
     before = el.evaluate(SLOT_JS)
     print('file input #%d of %d%s, slot text: %r' % (args.nth or 0, total, tag, before['label']))
     if before['files']:
@@ -733,7 +820,7 @@ def cmd_upload(sess, args):
     print(browser.state_line(p))
 
 
-OPTIONS_JS = """([alts, skip, inList]) => {
+OPTIONS_JS = """([alts, skip, inList, stamp]) => {
   const norm = s => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
   let roots = [document];
   (function add(r) { for (const e of r.querySelectorAll('*')) if (e.shadowRoot) { roots.push(e.shadowRoot); add(e.shadowRoot); } })(document);
@@ -754,16 +841,20 @@ OPTIONS_JS = """([alts, skip, inList]) => {
     seen.add(e);
     const b = e.getBoundingClientRect(); const cs = getComputedStyle(e);
     if (b.width <= 0 || b.height <= 0 || cs.visibility === 'hidden' || cs.display === 'none') continue;
-    const t = norm(e.innerText || e.getAttribute('aria-label')); if (!t || t.length > 120 || (skip && t === skip)) continue;
-    opts.push([e, t]);
+    const raw = (e.innerText || e.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim(), t = norm(raw);
+    if (!t || t.length > 120 || (skip && t === skip)) continue;
+    opts.push([e, t, raw]);
   }
   let hit = null;
   for (const a of alts.map(norm)) {
     hit = opts.find(o => o[1] === a) || opts.find(o => o[1].startsWith(a)) || opts.find(o => o[1].includes(a) && o[1].length < a.length + 30);
     if (hit) break;
   }
-  return {n: opts.length, texts: opts.map(o => o[1]).slice(0, 30), text: hit ? hit[1] : null, el: hit ? hit[0] : null};
-}"""
+  // stamp: give the options refs (the same scheme as dom.js) so one can be picked with click --ref
+  const refOf = __REF_OF__;
+  const refs = stamp ? opts.slice(0, 60).map(o => [refOf(o[0]), o[2]]) : [];
+  return {n: opts.length, texts: opts.map(o => o[2]).slice(0, 30), text: hit ? hit[2] : null, el: hit ? hit[0] : null, refs: refs};
+}""".replace('__REF_OF__', REF_JS)
 
 SHOWN_JS = """(e) => {
   if (e.tagName === 'SELECT') return ((e.selectedOptions && e.selectedOptions[0] && e.selectedOptions[0].text) || '').replace(/\\s+/g, ' ').trim().slice(0, 80);
@@ -783,25 +874,6 @@ SHOWN_JS = """(e) => {
   return (e.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 80); }"""
 
 
-def norm(s):
-    return ' '.join((s or '').lower().split())
-
-
-def same_answer(shown_text, alts):
-    """True if the shown value is one of the wanted answers: equal, or one contains the other as whole words
-    ("No" matches "No, I do not", but not "None of the above"; "Yes" never matches "No")."""
-    s = norm(shown_text)
-    for a in (norm(x) for x in alts):
-        if len(a) < 2 and a != s:
-            continue
-        if s == a:
-            return True
-        for x, y in ((a, s), (s, a)):
-            if len(x) >= 2 and re.search(r'(^|[^\w+])' + re.escape(x) + r'($|[^\w])', y):
-                return True
-    return False
-
-
 def shown(tg, page, args):
     """The value a person would see in the control (react-select and Workday keep it outside the input)."""
     try:
@@ -810,17 +882,20 @@ def shown(tg, page, args):
         return resolve(page, args).el.evaluate(SHOWN_JS)
 
 
-def find_option(page, alts, skip=None, in_list=False):
-    """Look for a visible option matching alts in every frame. Returns (handle or None, text, n, texts)."""
+def find_option(page, alts, skip=None, in_list=False, refs=None):
+    """Look for a visible option matching alts in every frame. Returns (handle or None, text, n, texts).
+    With a list as refs, the options get refs and (ref, text) pairs are appended to it."""
     n, texts = 0, []
-    for fr in page.frames:
+    for k, fr in enumerate(page.frames):
         try:
-            h = track(fr.evaluate_handle(OPTIONS_JS, [alts, skip, in_list]))
-            meta = h.evaluate('r => ({n: r.n, texts: r.texts, text: r.text})')
+            h = track(fr.evaluate_handle(OPTIONS_JS, [alts, skip, in_list, refs is not None]))
+            meta = h.evaluate('r => ({n: r.n, texts: r.texts, text: r.text, refs: r.refs})')
         except browser.PWError:
             continue
         n += meta['n']
         texts += meta['texts']
+        if refs is not None:
+            refs += [('f%d:%s' % (k, r) if k else r, t) for r, t in meta['refs']]
         if meta['text']:
             return track(h.get_property('el')).as_element(), meta['text'], n, texts
     return None, None, n, texts[:30]
@@ -867,6 +942,8 @@ def cmd_dropdown(sess, args):
         print(browser.state_line(p))
         return
     tg.el.evaluate('e => { window.__cdpTrigger = e; }')
+    keep_open = bool(args.list and args.ref)  # a list read by ref stays open so an option can be clicked by its ref
+    stamp = keep_open or bool(args.list and args.json)
 
     def poll(seconds):
         end = time.time() + seconds
@@ -886,9 +963,19 @@ def cmd_dropdown(sess, args):
     if args.list:
         # read-only: show what the list offers so the answer can be chosen from real options, not guessed
         time.sleep(1.5)
-        _, _, n, texts = find_option(p, ['\x00'])
-        print('options (%d): %s' % (n, texts if texts else 'none rendered (an async list may need typed text: type a few letters, then run dropdown --list again)'))
-        p.keyboard.press('Escape')
+        refs = [] if stamp else None
+        _, _, n, texts = find_option(p, ['\x00'], refs=refs)
+        left_open = bool(keep_open and refs)
+        if args.json:  # one line: {"n": all options, "options": [{ref, text}] (the first 60), "left_open": bool}
+            print(json.dumps({'n': n, 'options': [{'ref': r, 'text': t} for r, t in refs], 'left_open': left_open}, ensure_ascii=False))
+        else:
+            print('options (%d): %s' % (n, texts if texts else 'none rendered (an async list may need typed text: type a few letters, then run dropdown --list again)'))
+            for r, t in (refs if keep_open else []):
+                print('  %s | %s' % (r, t))
+            if left_open:
+                print('the list is left open: pick one with `click --ref <ref above>` (key Escape closes it)')
+        if not left_open:
+            p.keyboard.press('Escape')
         print(browser.state_line(p))
         return
     opt, text, n, texts = poll(6)
@@ -1165,6 +1252,7 @@ def parser():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument('--tab', default=None, help='tab index from `tabs`, or a tab id')
     target = argparse.ArgumentParser(add_help=False, parents=[common])
+    target.add_argument('--ref', help='ref printed by cdp_dom.py (eN, or fK:eN in iframe K); names one element')
     target.add_argument('--sel')
     target.add_argument('--label')
     target.add_argument('--text')
@@ -1189,9 +1277,9 @@ def parser():
     p = sub.add_parser('scroll', parents=[common]); p.add_argument('amount'); p.set_defaults(fn=cmd_scroll)
     p = sub.add_parser('select', parents=[target]); p.add_argument('--value', required=True); p.set_defaults(fn=cmd_select)
     p = sub.add_parser('check', parents=[target]); p.add_argument('--off', action='store_true'); p.set_defaults(fn=cmd_check)
-    p = sub.add_parser('upload', parents=[common]); p.add_argument('--sel', required=True); p.add_argument('--file', required=True)
+    p = sub.add_parser('upload', parents=[common]); p.add_argument('--sel'); p.add_argument('--ref'); p.add_argument('--file', required=True)
     p.add_argument('--nth', type=int, default=0); p.set_defaults(fn=cmd_upload)
-    p = sub.add_parser('dropdown', parents=[target]); p.add_argument('--value'); p.add_argument('--list', action='store_true', help='only open the list and print its options'); p.set_defaults(fn=cmd_dropdown)
+    p = sub.add_parser('dropdown', parents=[target]); p.add_argument('--value'); p.add_argument('--list', action='store_true', help='only open the list and print its options'); p.add_argument('--json', action='store_true', help='with --list: print the options as one JSON line'); p.set_defaults(fn=cmd_dropdown)
     p = sub.add_parser('cookies', parents=[common]); p.add_argument('--clear', dest='site', required=True, metavar='DOMAIN'); p.set_defaults(fn=cmd_cookies)
     p = sub.add_parser('shot', parents=[common]); p.add_argument('path', nargs='?'); p.add_argument('--full', action='store_true'); p.set_defaults(fn=cmd_shot)
     p = sub.add_parser('wait', parents=[common]); p.add_argument('--text'); p.add_argument('--sel')
@@ -1201,18 +1289,60 @@ def parser():
     return ap
 
 
+GUARDED = ('click', 'type', 'check', 'select', 'dropdown', 'upload', 'key')
+SIG_JS = """() => { const f = [...document.querySelectorAll('input,select,textarea')];
+  return [location.href, document.body ? document.body.innerText.length : 0, f.map((x, i) => (x.checked || x.value) ? i : '').join(','),
+          document.querySelectorAll('[aria-checked=true],[aria-pressed=true],[aria-selected=true],[aria-expanded=true]').length].join('|'); }"""
+
+
+def page_sig(sess, args):
+    """A cheap fingerprint of the page (url, text length, which fields hold a value, open/selected widgets) over every frame."""
+    try:
+        page = sess.pick(args.tab)[1]
+        parts = []
+        for fr in page.frames:
+            try:
+                parts.append(fr.evaluate(SIG_JS))
+            except browser.PWError:
+                pass
+        return '#'.join(parts)
+    except Exception:
+        return None
+
+
+def repeat_warning(sess, argv, args, before):
+    """Print a WARNING when this is the 3rd identical guarded action in a row and the two before it changed nothing.
+    The history lives on the daemon's session. Returns the history entry to complete once the command ends."""
+    entry = {'key': tuple(a for i, a in enumerate(argv) if a != '--tab' and (i == 0 or argv[i - 1] != '--tab')), 'before': before, 'after': None}
+    hist = getattr(sess, 'act_history', None)
+    if hist is None:
+        hist = sess.act_history = []
+    last = hist[-2:]
+    if before and len(last) == 2 and all(h['key'] == entry['key'] and h['before'] == h['after'] == before for h in last):
+        print('WARNING: same action 3 times with no change on the page; run cdp_dom.py and pick another control or approach')
+    hist.append(entry)
+    del hist[:-6]
+    return entry
+
+
 def run(sess, argv):
     """Run one command in an attached session (called by the browser daemon). Returns the exit code."""
     args = parser().parse_args(argv)
+    entry = repeat_warning(sess, argv, args, page_sig(sess, args)) if args.cmd in GUARDED else None
     try:
         args.fn(sess, args)
     except browser.PWError as e:
         print('ERROR: %s' % short(e))
         return 1
+    except RefGone as e:
+        print('ERROR: ref %s is gone (the page changed); run cdp_dom.py again' % e.ref)
+        return 2
     except RuntimeError as e:
         print('ERROR: %s' % e)
         return 1
     finally:
+        if entry:
+            entry['after'] = page_sig(sess, args)
         while HANDLES:
             try:
                 HANDLES.pop().dispose()

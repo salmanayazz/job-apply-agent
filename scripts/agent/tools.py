@@ -7,11 +7,13 @@
   screen_click(x, y)         click at desktop pixel x, y
   screen_key(keys)           press a key or combination (xdotool names, e.g. Return, ctrl+a)
   screen_type(text)          type text where the focus is
+  fill_page(...)             (applicant only, fill_page.py) fills one form page through the answerer and driver agents
 
 The desktop tools need xdotool and ImageMagick (`import`) and act on config.DISPLAY. Per-role sets are in TOOLSETS.
 """
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -45,24 +47,88 @@ def trim(text, limit=MAX_OUT):
     return '%s\n... [%d characters cut] ...\n%s' % (text[:h], len(text) - limit, text[-h:])
 
 
-def run_shell(cmd, timeout=120, allow=None):
-    """Run cmd with bash in the repo; returns the output and the exit code. allow: a regex the command must match."""
-    why = guard(cmd) or (None if allow is None or (re.match(allow, cmd.strip()) and not re.search(r'[;&|<>`$\n]', cmd))
-                         else 'refused: this shell runs only one plain command of the form ' + allow)
-    if why:
-        return why
+def run(cmd, timeout=120, limit=MAX_OUT):
+    """Run cmd (a string for bash, or an argv list run without a shell) in the repo.
+    Returns (stdout, stderr, exit code); the code is None and stderr says why when it timed out or could not start."""
     timeout = max(1, min(int(timeout or 120), 900))
-    env = dict(os.environ, DISPLAY=config.DISPLAY)
+    argv = ['bash', '-c', cmd] if isinstance(cmd, str) else list(cmd)
     try:
-        p = subprocess.run(['bash', '-c', cmd], cwd=config.REPO, capture_output=True, text=True, timeout=timeout, env=env,
-                           errors='replace')
+        p = subprocess.run(argv, cwd=config.REPO, capture_output=True, text=True, timeout=timeout,
+                           env=dict(os.environ, DISPLAY=config.DISPLAY), errors='replace')
     except subprocess.TimeoutExpired as e:
         out = e.stdout or ''
-        out = out if isinstance(out, str) else out.decode(errors='replace')
-        return trim(out) + '\n[timed out after %ds]' % timeout
-    except FileNotFoundError:
-        return 'error: bash is not available here'
-    return trim((p.stdout or '') + (('\n[stderr]\n' + p.stderr) if p.stderr.strip() else '')) + '\n[exit %d]' % p.returncode
+        return trim(out if isinstance(out, str) else out.decode(errors='replace'), limit), 'timed out after %ds' % timeout, None
+    except OSError as e:
+        return '', 'cannot run %s: %s' % (argv[0], e), None
+    return trim(p.stdout or '', limit), (p.stderr or '').strip(), p.returncode
+
+
+def format_run(out, err, code, limit=MAX_OUT):
+    """The text a shell tool returns: stdout, then stderr and the exit code."""
+    if code is None:
+        return (out + '\n' if out else '') + '[%s]' % err
+    return trim(out + (('\n[stderr]\n' + err) if err else ''), limit) + '\n[exit %d]' % code
+
+
+def run_shell(cmd, timeout=120, limit=MAX_OUT):
+    """Run cmd with bash in the repo; returns the output and the exit code as text. limit: characters kept."""
+    why = guard(cmd)
+    return why or format_run(*run(cmd, timeout, limit), limit)
+
+
+# Characters that chain or redirect commands; a token made only of them (outside quotes) is refused.
+SHELL_PUNCT = '();<>|&'
+
+
+def is_python(arg0):
+    """True for python, python3 or the python of this venv."""
+    if arg0 in ('python', 'python3'):
+        return True
+    p = os.path.realpath(os.path.expanduser(arg0))
+    return p in {os.path.realpath(x) for x in (sys.executable, *(os.path.join(config.VENV, 'bin', n) for n in ('python', 'python3')))}
+
+
+def in_secrets(arg):
+    """True when an argument names the secrets folder or a key file: by its text, or by the path it resolves to."""
+    for part in {arg, arg.split('=', 1)[-1]}:
+        if SECRET_RX.search(part):
+            return True
+        try:
+            path = os.path.realpath(os.path.join(config.REPO, os.path.expanduser(part)))
+        except (ValueError, OSError):  # text that is no path at all
+            continue
+        secrets = os.path.realpath(config.SECRETS_DIR)
+        if path == secrets or path.startswith(secrets + os.sep):
+            return True
+    return False
+
+
+def restricted_argv(cmd, scripts):
+    """(argv, None) when cmd is `python <script> args` for one of the scripts, else (None, reason). scripts maps a script
+    file name to the first arguments it may be given (None: anything). The command is split like a shell would but is
+    never run by one, so quoting, globs, `;`, `$()` and the like are plain text."""
+    why = guard(cmd)
+    if why:
+        return None, why
+    try:
+        lex = shlex.shlex(cmd, posix=True, punctuation_chars=SHELL_PUNCT)
+        lex.whitespace_split = True
+        argv = list(lex)
+    except ValueError as e:
+        return None, 'refused: cannot read the command (%s)' % e
+    if any(set(a) <= set(SHELL_PUNCT) for a in argv):
+        return None, 'refused: no pipes, redirects, `;`, `&` or substitution: one command only'
+    if len(argv) < 2 or not is_python(argv[0]) or argv[1].startswith('-'):
+        return None, 'refused: only `python <script> ...` is allowed'
+    target = os.path.realpath(os.path.join(config.REPO, os.path.expanduser(argv[1])))
+    name = next((n for n in scripts if target == os.path.realpath(config.script(n))), None)
+    if not name:
+        return None, 'refused: only %s may be run' % ', '.join(scripts)
+    if scripts[name] is not None and (len(argv) < 3 or argv[2] not in scripts[name]):
+        return None, 'refused: %s only takes %s as its first argument' % (name, '/'.join(scripts[name]))
+    if any(in_secrets(a) for a in argv[1:]):
+        return None, 'refused: the secrets folder and key files are off limits'
+    return [argv[0], target] + [os.path.expanduser(a) if a.startswith('~') else a for a in argv[2:]], None
 
 
 def shell(cmd: str, timeout: int = 120) -> str:
@@ -71,10 +137,11 @@ def shell(cmd: str, timeout: int = 120) -> str:
     return run_shell(cmd, timeout)
 
 
-def restricted_shell(allow, what):
-    """A shell tool that only runs commands matching the regex `allow` (`what` says in words which)."""
+def restricted_shell(scripts, what):
+    """A shell tool that only runs `python <script> ...` for the scripts (see restricted_argv); `what` says which in words."""
     def shell(cmd: str, timeout: int = 60) -> str:
-        return run_shell(cmd, timeout, allow)
+        argv, why = restricted_argv(cmd, scripts)
+        return why or format_run(*run(argv, timeout))
     shell.__doc__ = 'Run a shell command and return its output and exit code. Only %s is allowed.' % what
     return shell
 
@@ -146,10 +213,20 @@ def screen_type(text: str) -> str:
 
 
 SCREEN = (screen_shot, screen_click, screen_key, screen_type)
+BROWSER_SCRIPTS = {'cdp_act.py': None, 'cdp_dom.py': None}
+
+
+def applicant_tools():
+    import fill_page  # (fill_page imports this module, so it is imported here)
+    return [shell, view_image, *SCREEN, fill_page.fill_page]
+
+
 TOOLSETS = {
-    'screener': lambda: [restricted_shell(r'(python3?|\S*python\S*)\s+\S*resume_variant\.py\s+pick(\s|$)', 'resume_variant.py pick')],
+    'screener': lambda: [restricted_shell({'resume_variant.py': ('pick',)}, 'resume_variant.py pick')],
     'tailor': lambda: [shell],
-    'applicant': lambda: [shell, view_image, *SCREEN],
+    'applicant': applicant_tools,
+    'answerer': lambda: [],  # decides answers from the text it is given; it has no browser
+    'driver': lambda: [restricted_shell(BROWSER_SCRIPTS, 'cdp_act.py and cdp_dom.py commands'), view_image, *SCREEN],
 }
 
 

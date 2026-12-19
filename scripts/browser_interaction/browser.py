@@ -83,7 +83,7 @@ RUN_DIR = config.path('JOB_APPS_CACHE', '~/.cache/job-apps')
 # Modules the daemon reloads when their file changes (browser.py itself needs `browser.py restart`).
 RELOADABLE = ('cdp_act', 'cdp_dom', 'simplify_autofill', 'page_capture', 'discord_parse', 'selftest_lib',
               'creds', 'metrics', 'answers', 'smooth_scroll')
-SOURCES = tuple(m + '.py' for m in RELOADABLE) + ('find.js', 'dom.js')
+SOURCES = tuple(m + '.py' for m in RELOADABLE) + ('find.js', 'dom.js', 'ref.js')
 # Add-ons the profile needs (addons.mozilla.org slug). Firefox keeps them updated itself once installed.
 ADDONS = ('simplify-jobs',)
 PREFS = {

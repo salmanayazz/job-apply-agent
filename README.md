@@ -1,64 +1,50 @@
-# job-apps
+# job-apply-agent
 
-An AI agent that applies to internships for one applicant. Each run, a parent agent reads new listings (Simplify's
-internship repo, Jobright, a Discord job server), screens them, and for each listing starts a resume-tailoring
-subagent and then an application subagent. The subagents drive a real, fingerprint-patched Firefox on a VNC desktop
-through the scripts in `scripts/`, fill and submit the application, and record the outcome. A small web UI shows
-every attempt for review.
+An AI agent that applies to jobs for you, end to end. It finds new listings, filters out ones you can't
+apply to, tailors your resume, fills in and submits the application in a real browser, and logs every attempt
+for review.
 
-```
-host (agent runtime)                         VM (this repo)
-  Hermes Agent, hourly cron ── vm_ssh MCP ──▶  scripts/…  ─▶ browser daemon ─▶ Firefox on VNC :2 (invisible-playwright)
-    parent prompt, subagents ─ vm_screen MCP ▶ VNC desktop           Chrome (headless) reads Discord
-                                               data/, ~/run_logs/ ─▶ review UI on :8765
-```
+## How it works
 
-`AGENTS.md` describes the design in more detail; `KNOWN_ISSUES.md` and `UI_EDGE_CASES.md` track problems.
+A service on the VM (the pipeline, step 7) that never stops:
 
-## Layout
+1. **Collects** listings from Simplify, Jobright, Discord and LinkedIn, each source on its own interval.
+2. **Screens** out closed or ineligible jobs (citizenship, clearance, no sponsorship, grad-only, graduation date, your preferences) and ones already applied to: fixed rules first, then an LLM.
+3. **Tailors** the resume per listing (an agent picks projects and bullets; output is a checked one-page PDF).
+4. **Applies**: an agent drives a browser on a VNC desktop, runs Simplify autofill, fixes every field, submits.
+5. **Records** the outcome, answers and page snapshots, and posts a daily digest to Discord. When it needs a fact it does not have, it asks you.
 
-| Path | What |
-|---|---|
-| `prompts/` | What the agents are told: `hermes_cron_prompt.md` (the cron job's message), `parent_prompt.md` (the run), `resume_tailor_prompt.md` and `application_prompt.md` (the two subagents) |
-| `scripts/config.py` | Every path and setting, read from `.env`; also puts the script folders on the import path |
-| `scripts/browser_interaction/` | The browser daemon (`browser.py`), clicking/typing (`cdp_act.py`), page inspection (`cdp_dom.py`), Simplify autofill, page capture, the Discord Chrome (`chrome_cdp.py`), `diagnose.py`, `start_agent_browser.sh` |
-| `scripts/auth/` | Per-site portal passwords (`creds.py`), email codes and links from Gmail (`gmail_otp.py`) |
-| `scripts/job_sources/` | Listing parsers (Simplify README and issues, Jobright, Discord), `build_queue.py`, `screen_queue.py` (eligibility screen), `prescreen.py` |
-| `scripts/resume/` | Reads the applicant's files (`portfolio.py`), tailors and compiles a one-page resume (`resume_tailor.py`, `resume_variant.py`, `check_resume.py`) |
-| `scripts/tracking/` | Outcome records (`record.py`), attempt folders, answers log, metrics, per-listing time budget, reapply and applied-by-hand entries |
-| `ui/` | The review UI (`ui/README.md`) |
-| `data/` | Records and queues the run keeps (gitignored) |
-| `secrets/` | Credentials (gitignored) |
-| `professional-portfolio/` | The applicant's resume and profile (gitignored) |
-
-Every script runs as `python3 scripts/<folder>/<name>.py` with the system Python; it finds the venv by itself.
-`python3 scripts/<folder>/<name>.py -h` (or the docstring at the top of the file) explains it.
+Each role (screener, tailor, applicant, and the applicant's two helpers, answerer and driver) uses the LLM you choose, from any provider. The applicant only navigates (listing, sign-in, next page, submit, records); on each form page its `fill_page` tool has the answerer decide every answer in a fresh, small context with no browser, and the driver set them on the page by element refs, and then code checks that the page shows what was decided. A review UI (port 8765) shows every
+attempt, the queue and your open questions, sets the models and limits, and lets you re-queue a job or mark ones you
+applied to by hand.
 
 ## Setup
 
-### 1. The machine
+You need:
 
-A Linux VM (tested on Ubuntu 26.04, Python 3.14) that the agent host reaches over SSH. Everything below runs on
-the VM as the user the agents will log in as.
+- **A Linux VM** (Ubuntu 26.04, Python 3.14 tested) for the browser and the pipeline. Every step runs here.
+- **An LLM API key** for at least one provider (or a self-hosted OpenAI-compatible endpoint).
+- **Accounts**:
+  - a Gmail app password for reading verification codes
+  - a Simplify account to help with autofill
+  - a Jobright account to apply to listings from the Jobright portal
+  - a Discord account to read job postings from the northern.dev Discord server (use an alt account)
+  - a Discord webhook for the daily digest and questions
 
-Packages: SSH server, an XFCE desktop served by TigerVNC, Chrome (only for reading Discord), `poppler-utils`
-(`pdfinfo`, `pdftotext`, to check the resume is one page), and uv and tectonic (the LaTeX engine for the resume;
-`latexmk` or `pdflatex` also work):
+### 1. Packages
 
 ```sh
 sudo apt install -y openssh-server curl python3 poppler-utils xfce4 xfce4-goodies dbus-x11 \
-    tigervnc-standalone-server tigervnc-tools
-wget -qO /tmp/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb \
-    && sudo apt install -y /tmp/chrome.deb
-curl -LsSf https://astral.sh/uv/install.sh | sh                        # -> ~/.local/bin/uv
+    tigervnc-standalone-server tigervnc-tools xdotool imagemagick
+wget -qO /tmp/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb && sudo apt install -y /tmp/chrome.deb
+curl -LsSf https://astral.sh/uv/install.sh | sh
 curl --proto '=https' --tlsv1.2 -fsSL https://drop-sh.fullyjustified.net | sh && mv tectonic ~/.local/bin/
 ```
 
-The VNC desktop: display `:2`, 1280x800, reachable only from the VM itself (the VNC MCP comes in over an SSH
-tunnel), started at boot:
+### 2. VNC desktop (display `:2`, localhost only)
 
 ```sh
-vncpasswd                                                             # writes ~/.config/tigervnc/passwd
+vncpasswd
 mkdir -p ~/.config/tigervnc && cat > ~/.config/tigervnc/xstartup <<'EOF'
 #!/bin/sh
 unset SESSION_MANAGER DBUS_SESSION_BUS_ADDRESS WAYLAND_DISPLAY
@@ -82,145 +68,101 @@ ExecStop=/usr/bin/vncserver -kill :2
 WantedBy=multi-user.target
 EOF
 sudo systemctl daemon-reload && sudo systemctl enable --now vncserver
-ss -ltn | grep 5902                                                   # 127.0.0.1:5902 = display :2 is up
-loginctl enable-linger $USER                                          # user services (the review UI) start at boot
+loginctl enable-linger $USER
 ```
 
-A different display or size: change the unit and set `JOB_APPS_DISPLAY` / `JOB_APPS_SCREEN` in `.env`.
-
-SSH access for the agent host: add the host's public key, and check that a key login works from the host
-(`ssh <user>@<vm> true`):
-
-```sh
-mkdir -p ~/.ssh && chmod 700 ~/.ssh
-echo "<the agent host's public key>" >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys
-```
-
-### 2. The repo and its settings
+### 3. Repo
 
 ```sh
 git clone <this repo> ~/job-apps && cd ~/job-apps
-cp .env.example .env          # then edit what differs on this machine; `python3 scripts/config.py` shows the result
-for f in secrets/*.example; do cp -n "$f" "${f%.example}"; done && chmod -R go-rwx secrets   # then fill in the real values (step 5)
+cp .env.example .env
+for f in secrets/*.example; do cp -n "$f" "${f%.example}"; done && chmod -R go-rwx secrets
 mkdir -p data professional-portfolio ~/run_logs ~/scratch
 ```
 
-`.env` only needs the VNC display if yours is not `:2`. The prompts name files as `~/job-apps/...`, `~/scratch/...`
-and `~/run_logs/...`; if you clone elsewhere, search and replace `~/job-apps` in `prompts/`.
+Clone to `~/job-apps`; the prompts assume that path.
 
-### 3. invisible-playwright and the agent browser
-
-The agent browser is a Firefox build patched so that its fingerprint is set inside the engine, driven through
-[invisible-playwright](https://github.com/oss-invisible/playwright) (Playwright's Python API). Only
-`scripts/browser_interaction/browser.py` imports it.
+### 4. Agent browser
 
 ```sh
 ~/.local/bin/uv venv .venv --python /usr/bin/python3
 ~/.local/bin/uv pip install --python .venv/bin/python -r requirements.txt
-python3 scripts/browser_interaction/browser.py setup   # downloads the Firefox engine (~260 MB, ~/.cache/invisible-playwright)
-                                                       # and puts the Simplify add-on into the profile (~/firefox-agent)
-scripts/browser_interaction/start_agent_browser.sh     # starts the daemon + Firefox on the VNC display; safe to repeat
+python3 scripts/browser_interaction/browser.py setup    # downloads Firefox
+scripts/browser_interaction/start_agent_browser.sh
 ```
 
 Then once, by hand over VNC:
 
-- In the agent Firefox: accept the Simplify add-on's privacy prompt, sign in to Simplify, and fill in its profile
-  (the agents use Simplify's autofill first, then fix every field).
-- Discord (optional source): `python3 scripts/browser_interaction/chrome_cdp.py login`, sign in to Discord in the
-  Chrome window that opens, close it. `chrome_cdp.py status` says whether the profile is signed in. List the
-  channels to read in `data/discord_channels.txt`: one channel URL per line (right-click the channel > Copy Link),
-  then a name; the server comes from the URLs, and other intern/entry SWE channels in its sidebar are found too.
+- **Simplify**: in the agent Firefox, download Simplify and log in.
+- **Jobright**: log in to the Jobright site
+- **LinkedIn**: in the agent Firefox, sign in to LinkedIn. The LinkedIn source (`linkedin_parse.py`) reads listings signed out; the application subagent opens each LinkedIn job page in this browser and follows its Apply button to the employer's site, which LinkedIn shows only to a signed-in visitor. Turn the source off in the review UI while the browser is not signed in.
+- **NopeCHA**: download the extension. This will handle solving CAPTCHAs
+- **Discord**: run `python3 scripts/browser_interaction/chrome_cdp.py login` and sign in. This runs in chrome rather than Firefox
 
-`python3 scripts/browser_interaction/browser.py status|stop|restart` controls the daemon (log in `~/.cache/job-apps/`).
-Edits to command scripts are picked up without a restart; an edit to `browser.py` needs `restart`, which closes the
-open tabs (sign-ins stay).
+### 5. Your files (`professional-portfolio/`)
 
-### 4. The applicant's files (`professional-portfolio/`)
+- `resume.tex`: resume source, with one `Expected Graduation: Mon YYYY`. Commented-out bullets/projects are alternatives the tailor can use.
+- `resume.pdf`: the default resume.
+- `applicant_profile.txt`: anything the resume doesn't say (address, work authorization, demographics, availability).
 
-- `resume.tex`: the only resume source. It must hold exactly one `Expected Graduation: Mon YYYY`. Alternative bullets
-  and projects can sit in it commented out; the tailoring subagent may switch them on.
-- `resume.pdf`: the compiled resume, uploaded when no tailored one is used.
-- `applicant_profile.txt`: plain text the agents read for facts the resume does not show (address, work
-  authorization, demographic answers, availability, owner decisions).
-- A transcript PDF (optional), only uploaded where a form requires one.
+### 6. Secrets (`secrets/`)
 
-`python3 scripts/resume/portfolio.py` prints the paths and whether each file exists.
+Fill in the files copied in step 3; each `.example` explains its lines. Check with `python3 scripts/auth/creds.py check`.
 
-### 5. Secrets (`secrets/`, mode 700, never committed)
+### 7. Pipeline (the agent service)
 
-Copied from the `secrets/*.example` samples in step 2 (the only files in `secrets/` that git tracks); each
-sample explains its lines.
-
-| File | Contents |
-|---|---|
-| `jobs.env` | `JOB_EMAIL=` the email used on job portals, `JOB_PASSWORD=` the default portal password |
-| `site_passwords.txt` | `host = password`, one per line, for portals whose password differs (a host also covers its subdomains) |
-| `gmail.env` | `GMAIL_ADDRESS=`, `GMAIL_APP_PASSWORD=` (a Google app password; IMAP, to read verification codes) |
-| `job_host.env` | `DISCORD_WEBHOOK=` where the run summary is posted; `DISCORD_BOT_TOKEN=` / `DISCORD_SOURCE_CHANNEL_IDS=` only for the bot-token Discord mode; `INTERNSCAN_WEBHOOK=` only for the optional `internscan.py` |
-
-`python3 scripts/auth/creds.py check` validates the first two without printing a password.
-
-### 6. The agent runtime: Hermes Agent and its MCP servers
-
-The agents run in [Hermes Agent](https://github.com/NousResearch/hermes-agent) on a separate host (here a
-machine called `ai`, where Hermes runs as root); nothing on the VM calls an LLM. The host reaches the VM two
-ways, both over SSH as the VM user: a shell for every command, and a tunnel to the VNC desktop, which listens
-only on the VM's `127.0.0.1:5902`.
-
-**SSH key** (on the agent host, once):
+The pipeline runs on the VM itself, as one systemd user service. It needs no other host.
 
 ```sh
-ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 -N ""                      # skip if the host already has a key
-ssh-copy-id -i ~/.ssh/id_ed25519.pub <vm user>@<vm address>           # or append the .pub to the VM's authorized_keys (step 1)
-ssh <vm user>@<vm address> 'python3 ~/job-apps/scripts/config.py'     # must print the VM's paths without a password prompt
+sudo apt install -y xdotool imagemagick                       # the agent's screen tools
+~/.local/bin/uv pip install --python .venv/bin/python -r requirements.txt   # includes pydantic-ai-slim
+mkdir -p ~/.config/systemd/user && cat > ~/.config/systemd/user/job-apps-pipeline.service <<'EOF'
+[Unit]
+Description=job-apps pipeline (collect, screen, apply)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/job-apps
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/job-apps/.venv/bin/python %h/job-apps/scripts/agent/pipeline.py run
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=default.target
+EOF
+systemctl --user daemon-reload && systemctl --user enable --now job-apps-pipeline
 ```
 
-**VNC tunnel**: the VNC MCP server connects to a local port that forwards to the VM's display `:2`:
+Then, in the review UI (step 8), open **Settings**: choose the one provider all roles share
+(Anthropic, OpenAI, Gemini, or any OpenAI-compatible endpoint such as vLLM or Ollama through its base URL) and its API key,
+save, then pick the model and effort of each role (screener, tailor, applicant, answerer, driver; the last two follow the applicant until you change them) from the dropdowns (filled from the endpoint's model list), and press **Test** on the provider card (it lists the models, then runs one tool call and one image per model: the applicant and the driver need both). Write your
+preferences (what the screener should avoid), your timezone and the digest hour (local time). The pipeline starts working at once;
+**Pause** stops screening and applying (sources keep being read).
+
+**Retries:** under the applicant, "Retry failures with" takes a stronger model and effort ("(none)" turns retries off). When an
+application FAILS for a reason a stronger model could fix (the agent crashed, timed out or ran out of requests, or it reports that
+its own handling of the form was the cause), the listing is queued once more, ahead of ordinary listings, and the applicant runs
+again on the retry model, reusing the tailored resume and told what the first try did. A listing is retried at most once, and never
+after UNCONFIRMED (it may already be submitted), BLOCKED, INELIGIBLE, or a FAILED caused by the site or account (sign-in rejected,
+CAPTCHA, no verification code). "Retry every failure" also retries those site-caused FAILED results. The two tries are separate
+attempts in the UI, linked by a Tries block, and the digest says "Retries: N, rescued M".
+
+`python3 scripts/agent/pipeline.py status` shows the queue from a terminal; `journalctl --user -u job-apps-pipeline -f`
+follows the service. To see what each model is doing, open **Logs** in the UI: one live transcript per run (its text, tool calls and
+results; keys, codes and links removed) in `~/run_logs/agent_logs/<role>/`, plus the service's own lines in `agent_logs/pipeline.log`
+(`review.py agents`, `review.py agent-log ROLE --follow`). `pipeline.py screen-one URL --dry-run` and `apply-one URL` try one listing by hand.
+
+What it does: each source is read on its own interval (Settings), new listings are screened (the fixed rules, then the
+screener model), and queued listings are applied to one at a time (tailor, then applicant). It sends one Discord digest a
+day (a day is one round in the UI) and a message when it needs a fact from you (answer it in the UI's **Questions**; the
+answer goes into `applicant_profile.txt` and the listing is tried again) or when something blocks the whole run (a bad API
+key, the browser will not start). The API key is stored in the secrets folder (`llm_keys.env`, as `LLM_API_KEY`).
+
+### 8. Review UI
 
 ```sh
-ssh -N -L 5902:127.0.0.1:5902 <vm user>@<vm address>                  # keep it running (autossh, or a systemd unit)
-```
-
-Then on the host, VNC is `127.0.0.1:5902` with the password set by `vncpasswd` on the VM.
-
-**MCP servers**: register two with Hermes. The prompts call them by these names and use these tools, so any
-SSH and VNC MCP servers that provide them will do (or rename the tools in `prompts/`):
-
-| Server name | Connects to | Tools the prompts use |
-|---|---|---|
-| `vm_ssh` | `<vm user>@<vm address>` with the key above | `execute_command` (every script call; each call is a fresh shell), `write_file`, `job_start` / `job_status` (long commands such as `discord_parse.py --browser`, ~40 s), upload/download |
-| `vm_screen` | the tunnelled VNC at `127.0.0.1:5902` | `vnc_screenshot`, `vnc_click`, `vnc_key_press`, `vnc_type_text`, `vnc_type_multiline` (a fallback: the browser is normally driven through the scripts over `vm_ssh`) |
-
-Check both from a Hermes chat before the first run: ask it to run `~/job-apps/scripts/browser_interaction/start_agent_browser.sh`
-over `vm_ssh` (it should print `agent browser up`), then to take a `vm_screen` screenshot (it should show the
-XFCE desktop with the agent Firefox).
-
-**Hermes settings**:
-- Subagents: the parent starts one tailoring and one application subagent per listing with `delegate_task`.
-  Give it a high turn limit: `hermes config set agent.max_turns 250`.
-- The parent prompt asks to load the skills `vm-desktop-control` and `job-portal-applications`. They are not
-  part of this repo; if your Hermes has no such skills, delete that sentence from the top of
-  `prompts/parent_prompt.md`.
-- An hourly cron job whose message is the text of `prompts/hermes_cron_prompt.md`. It only tells the agent to
-  read `prompts/parent_prompt.md` on the VM over `vm_ssh` and follow it, so prompt edits take effect on the next
-  run without touching the host. If the repo is not at `~/job-apps` on the VM, fix the path in that message.
-
-Any agent runtime with equivalent tools (shell over SSH, VNC, subagents, a scheduler) works; adjust the tool
-names in `prompts/`.
-
-### 7. The review UI
-
-Standard library only. Run it by hand:
-
-```sh
-python3 ui/review.py serve                          # http://127.0.0.1:8765
-python3 ui/review.py serve --host 0.0.0.0           # reachable from the private network (no login!)
-```
-
-Or as a systemd user service that starts at boot (`loginctl enable-linger $USER` once):
-
-```ini
-# ~/.config/systemd/user/job-apps-ui.service
+mkdir -p ~/.config/systemd/user && cat > ~/.config/systemd/user/job-apps-ui.service <<'EOF'
 [Unit]
 Description=job-apps review UI
 After=network-online.target
@@ -229,28 +171,55 @@ After=network-online.target
 WorkingDirectory=%h/job-apps
 ExecStart=/usr/bin/python3 %h/job-apps/ui/review.py serve --port 8765 --host 0.0.0.0 --allow-host *
 Restart=on-failure
-RestartSec=3
 
 [Install]
 WantedBy=default.target
-```
-
-```sh
+EOF
 systemctl --user daemon-reload && systemctl --user enable --now job-apps-ui
-curl -s localhost:8765/api/rounds                   # answers when it is up
 ```
 
-After a code change under `ui/` (or a script it imports): `systemctl --user restart job-apps-ui`. See
-`ui/README.md` for what it shows, its CLI and its access rules.
+Open `http://<vm>:8765` (no login; keep it on a private network).
+
+## Moving from Hermes
+
+For an existing install that ran on Hermes Agent. Run these steps on the VM, in this order.
+
+1. **Save the Hermes skills before you remove Hermes.** The skills `vm-desktop-control` and `job-portal-applications`
+   exist only in the Hermes container. Copy them out and merge the rules that still apply into
+   `prompts/application_prompt.md` (site quirks go in `UI_EDGE_CASES.md`). Then remove their entry from `KNOWN_ISSUES.md`.
+2. **Disable the Hermes cron job, but keep it.** Two runners must never apply at the same time, since they share one
+   browser. Keep the job until the pipeline has run a full day cleanly.
+3. **Install the new dependencies** (from step 7):
+   ```sh
+   sudo apt install -y xdotool imagemagick
+   ~/.local/bin/uv pip install --python .venv/bin/python -r requirements.txt
+   ```
+4. **Restart the review UI** so it shows the Settings, Queue and Questions dialogs:
+   ```sh
+   systemctl --user restart job-apps-ui && curl -s localhost:8765/api/rounds | head -c 200
+   ```
+5. **Pause the pipeline, then set up the models.** Run `python3 scripts/agent/pipeline.py pause`, so it starts paused.
+   Then, in the UI's **Settings**, set the provider and API key, save, pick each role's model (dropdown) and effort, and press **Test** on the provider card.
+   The applicant and the driver need both tool calling and image input. Optionally pick a stronger retry model under the applicant (see Retries below; its answerer and driver use it too). "Applicant context (tokens)" (default 200000) is how much of its own conversation the applicant keeps before older steps are summarized; the helpers start fresh on every page and keep less. Also write your preferences, your timezone and the digest hour (local time).
+6. **Try one listing by hand,** watching over VNC:
+   ```sh
+   python3 scripts/agent/pipeline.py screen-one <listing URL> --dry-run   # screen it, record nothing
+   python3 scripts/agent/pipeline.py apply-one <listing URL>              # tailor and apply
+   ```
+   Check the attempt in the UI: the posting, the resume uploaded, the answers and the outcome.
+7. **Install the service** (the unit file in step 7). It stays paused, so check that the **Queue** dialog fills from the
+   sources. Then resume it with **Resume** in the UI or `pipeline.py resume`. Follow it with
+   `journalctl --user -u job-apps-pipeline -f`.
+8. **Check that the digest works:** `python3 scripts/agent/pipeline.py digest` sends today's summary to Discord.
+9. **After one clean day,** delete the Hermes cron job and shut down the Hermes container.
+
+These were only tested on Windows with fake models, so check them on the VM:
+- the screen tools (`xdotool`, `import`)
+- real provider calls: whether each endpoint accepts the effort setting and the screenshots
+- `scripts/resume/resume_tailor_selftest.py`, which crashed on the Windows console before it finished
 
 ## Tests
-
-The `*_selftest.py` files next to the modules, and `ui/selftest.py`:
 
 ```sh
 for t in scripts/*/*_selftest.py ui/selftest.py; do python3 "$t" || echo "FAILED: $t"; done
 ```
-
-The browser tests start a throwaway headless Firefox of their own, so they are safe while a run is going.
-`resume_tailor_selftest.py` reads the real `resume.tex` and expects its content, so it only passes with the
-owner's resume.

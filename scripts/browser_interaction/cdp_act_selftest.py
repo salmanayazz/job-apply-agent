@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Self test for the basic cdp_act.py commands on a throwaway page (own headless Firefox; see selftest_lib.py)."""
+import json
 import os
+import re
 import sys
 import tempfile
 
@@ -25,6 +27,33 @@ HTML = """<!doctype html><html><head><title>CDP SELFTEST</title></head><body>
 <div style="height:600px">end</div>
 <div id=cover style="position:fixed;left:0;top:0;width:100%;height:100%;display:none;background:rgba(0,0,0,.2)"></div>
 </body></html>"""
+
+# Refs, grouped questions, the clickable filter and the repeat guard: five identical Yes/No rows, nav and footer links.
+ROWS = """<div><p>Question 1?</p><div><button type=button onclick="pick(this)">Yes</button><button type=button onclick="pick(this)">No</button></div></div>
+<div><p>Question 2?</p><div><button type=button onclick="pick(this)">Yes</button><button type=button onclick="pick(this)">No</button></div></div>
+<div><p>Question 3?</p><div><button type=button onclick="pick(this)">Yes</button><button type=button onclick="pick(this)">No</button></div></div>
+<div><p>Question 4?</p><div><button type=button onclick="pick(this)">Yes</button><button type=button onclick="pick(this)">No</button></div></div>
+<div><p>Question 5?</p><div><button type=button onclick="pick(this)">Yes</button><button type=button onclick="pick(this)">No</button></div></div>
+"""
+NEWQ = """<!doctype html><title>NEWQ</title><form>
+<label for=sel>Province</label><select id=sel><option>Alberta</option><option selected>British Columbia</option></select>
+<label for=ms>Skills</label><select id=ms multiple><option>A</option><option selected>B</option><option selected>C</option></select>
+<label for=cb>City</label><input id=cb role=combobox aria-autocomplete=list>
+<label for=hp>Leave empty, robots only</label><input id=hp>
+<label for=cv>Resume</label><div><input id=cv type=file><span>cv_final.pdf</span></div></form>"""
+REFS = """<!doctype html><title>REFS</title><body>
+<header><a href="/home">Home nav</a> <a href="/about">About us</a></header>
+<form>
+<label for=nm>Full name</label><input id=nm>
+""" + ROWS + """<a href="/help">Form help</a>
+<button type=button id=noop>Do nothing</button>
+<button type=submit onclick="return false">Submit</button>
+</form>
+<footer><a href="/terms">Terms</a> <a href="/careers">Careers footer</a></footer>
+<script>window.picked = [];
+function pick(b){ const rows = [...document.querySelectorAll('form > div')]; const i = rows.indexOf(b.closest('form > div'));
+  window.picked[i] = b.innerText; for (const x of b.parentElement.children) x.classList.remove('_active_q1'); b.classList.add('_active_q1'); }</script>
+</body>"""
 
 T = Harness()
 tab = T.open(HTML)
@@ -79,7 +108,57 @@ try:
     T.check('a confirm dialog opened by a click is accepted and reported', 'DIALOG' in out and tab.js("document.getElementById('out').innerText") == 'CONFIRMED', out)
     rc, out = tab.act('tabs')
     T.check('tabs lists test tab', 'CDP SELFTEST' in out, out)
-    T.check('browser still up and no tab closed by the tools', T.page_count() == T.before + 1)
+    # --- refs, questions, filter, JSON, repeat guard (own page) ---
+    rf = T.open(REFS)
+    j1 = json.loads(rf.dom('--json'))
+    j2 = json.loads(rf.dom('--json'))
+    refs1 = [q['ref'] for q in j1['questions']] + [o['ref'] for q in j1['questions'] for o in q['options']] + [a['ref'] for a in j1['actions']]
+    refs2 = [q['ref'] for q in j2['questions']] + [o['ref'] for q in j2['questions'] for o in q['options']] + [a['ref'] for a in j2['actions']]
+    T.check('refs are the same across two inspections', refs1 == refs2 and len([r for r in refs1 if r]) >= 12 and len(set(r for r in refs1 if r)) == len([r for r in refs1 if r]), (refs1, refs2))
+    T.check('--json has the documented keys',
+            set(j1) == {'url', 'title', 'questions', 'actions', 'errors', 'captcha'}
+            and all(set(q) - {'trap', 'multiple'} == {'ref', 'label', 'type', 'required', 'filled', 'invalid', 'options'} for q in j1['questions'])
+            and all(set(a) == {'ref', 'text', 'tag', 'disabled', 'in_viewport'} for a in j1['actions'])
+            and all(set(o) == {'ref', 'text', 'selected'} for q in j1['questions'] for o in q['options']), j1)
+    T.check('refs are digits after e, from a random per-page start (an old page\'s refs do not repeat)',
+            all(re.match(r'^e\d{4,5}$', r) for r in refs1 if r), refs1)
+    jv = json.loads(rf.dom('--json', '--answers'))
+    T.check('--json --answers adds a value to the questions', all('value' in q for q in jv['questions']) and 'value' not in j1['questions'][0], jv['questions'][:2])
+    rows = [q for q in j1['questions'] if q['type'] == 'buttons']
+    T.check('five Yes/No rows are five questions with two option refs each', len(rows) == 5 and all(len(q['options']) == 2 for q in rows), rows)
+    for i, q in enumerate(rows):
+        rf.act('click', '--ref', q['options'][i % 2]['ref'])   # row 0 Yes, row 1 No, row 2 Yes ...
+    T.check('five identical Yes/No rows are each answered by ref', rf.js('window.picked.join(",")') == 'Yes,No,Yes,No,Yes', rf.js('window.picked.join(",")'))
+    jv = json.loads(rf.dom('--json', '--answers'))
+    T.check('the inspector shows the chosen options', [q['value'] for q in jv['questions'] if q['type'] == 'buttons'] == ['Yes', 'No', 'Yes', 'No', 'Yes'], jv['questions'])
+    nm = next(q['ref'] for q in j1['questions'] if q['label'] == 'Full name')
+    rc, out = rf.act('type', '--ref', nm, '--value', 'Ann Lee')
+    T.check('type by ref', rc == 0 and rf.js("document.getElementById('nm').value") == 'Ann Lee', out)
+    txt = rf.dom()
+    T.check('text output lists QUESTIONS with refs and hides the footer and nav links',
+            'QUESTIONS' in txt and re.search(r'\n  e\d+ \| Full name \| text \| required=False \| filled=True', txt)
+            and 'Form help' in txt and 'Submit' in txt and 'Careers footer' not in txt and 'Home nav' not in txt
+            and re.search(r'\+\d+ other links/clickables hidden \(--all to list\)', txt), txt)
+    allt = rf.dom('--all')
+    T.check('--all lists the hidden links too', 'Careers footer' in allt and 'Home nav' in allt and 'hidden (--all' not in allt, allt)
+    # repeat guard: the 3rd identical action with no change warns, the first two do not
+    noop = next(a['ref'] for a in j1['actions'] if a['text'] == 'Do nothing')
+    outs = [rf.act('click', '--ref', noop)[1] for _ in range(3)]
+    T.check('repeat guard warns on the 3rd identical no-change action only', 'WARNING: same action 3 times' in outs[2] and not any('WARNING: same action' in o for o in outs[:2]), outs)
+    # question kinds: native select with its options, multiple, combobox, trap, file with the attached file's name
+    nq = T.open(NEWQ)
+    by = {q['label'][:8]: q for q in json.loads(nq.dom('--json', '--answers', '--no-save'))['questions']}
+    sel, ms = by['Province'], by['Skills']
+    T.check('a native select lists its options with the selected one, no refs needed',
+            sel['type'] == 'select' and [(o['text'], o['selected']) for o in sel['options']] == [('Alberta', False), ('British Columbia', True)]
+            and sel['value'] == 'British Columbia' and not sel.get('multiple') and ms['multiple'] is True and ms['value'] == 'B, C', (sel, ms))
+    T.check('an input with role=combobox is a combobox, a robots-only field is a trap', by['City']['type'] == 'combobox' and by['Leave em']['trap'] is True and 'trap' not in sel, by)
+    T.check('a file question shows the name of the attached file', by['Resume']['type'] == 'file' and by['Resume']['value'] == 'cv_final.pdf' and by['Resume']['filled'] is True, by['Resume'])
+    # a ref the page no longer has
+    rf.js("(document.getElementById('nm').remove(), 1)")
+    rc, out = rf.act('type', '--ref', nm, '--value', 'x')
+    T.check('a stale ref exits 2 with a clear message', rc == 2 and ('ERROR: ref %s is gone (the page changed); run cdp_dom.py again' % nm) in out, out)
+    T.check('browser still up and no tab closed by the tools', T.page_count() == T.before + 3)
     # A dialog that opens while no command runs is answered by the browser daemon and reported by the next command.
     T.open('<title>ALERTS</title><script>setTimeout(() => alert("hi"), 200)</script>')
     rc, out = tab.act('tabs')

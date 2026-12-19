@@ -148,9 +148,9 @@ s.set_role('tailor', model='m1')
 s.set_role('applicant', model='m2')
 calls = []
 t = llm.test_endpoint(lambda n: calls.append(n) or {'tool_calling': True, 'image_input': n != 'applicant', 'error': ''})
-check('test_endpoint probes each distinct model once', len(calls) == 2 and set(t['roles']) == {'screener', 'tailor', 'applicant'}
+check('test_endpoint probes each distinct model once', len(calls) == 2 and set(t['roles']) == {'screener', 'tailor', 'applicant', 'answerer', 'driver'}
       and t['endpoint'] == {'ok': True, 'models_count': 2, 'error': ''} and t['roles']['tailor']['model'] == 'm1'
-      and not t['roles']['applicant']['image_input'], (calls, t))
+      and not t['roles']['applicant']['image_input'] and t['roles']['driver']['model'] == 'm2', (calls, t))
 s.set_role('tailor', model='')
 check('roles without a model are skipped', 'tailor' not in llm.test_endpoint(lambda n: {'tool_calling': True, 'image_input': True, 'error': ''})['roles'])
 s.set_retry(model='m3')

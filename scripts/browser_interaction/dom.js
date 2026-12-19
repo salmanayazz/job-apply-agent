@@ -28,10 +28,16 @@
    }
    return '';
  };
+ const AREA = 'form,[role=dialog],[aria-modal=true],main,[role=main]';
+ const CHROME = 'header,nav,[role=banner],[role=navigation]';   // site chrome: its controls are not questions
  const SEL = 'a,button,input[type=submit],input[type=button],[role=button],[role=link],[role=tab],[role=menuitem],oc-button,spl-button,[class*=button]';
- const buttons = [], fields = [], choices = [], errors = [], answers = [], seen = new Set();
+ const buttons = [], questions = [], errors = [], seen = new Set(), choiceBtns = new Set();
+ let hidden = 0;   // clickables left out of the default list (see AREA)
  const withValues = off[3] === 'answers';   // cdp_dom.py --answers: also read what each field shows (never passwords)
+ const showAll = off[4] === 'all';          // cdp_dom.py --all: list every clickable
  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+ // Stable refs: every listed element gets data-agent-ref="eN" and keeps it on later inspections (ref.js).
+ const refOf = __REF_OF__;
  const questionOf = (e, shown) => {   // the question a control answers: its <label>, else the text around it (Workday puts it in plain divs)
    const own = [clean(e.tagName === 'BUTTON' ? e.innerText : ''), ...String(shown || '').split(', ').map(clean)].filter(x => x.length > 1);
    if (e.labels && e.labels[0] && clean(e.labels[0].innerText) && !/^(radio|checkbox)$/.test(e.type || '')) return clean(e.labels[0].innerText).slice(0, 160);
@@ -48,59 +54,87 @@
      t = clean(t); if (t.length > 3) return t.slice(0, 160);
    }
    return clean(e.getAttribute('aria-label') || e.placeholder || e.name || '').slice(0, 160); };
- for (const D of docs) {
-   for (const e of D.querySelectorAll(SEL)) {
-     if (seen.has(e) || !vis(e)) continue;
-     const isField = e.tagName === 'INPUT' && !/^(submit|button|reset)$/i.test(e.type || '') || e.tagName === 'TEXTAREA' || e.tagName === 'SELECT';
-     const t = ((isField ? '' : (e.innerText || e.value)) || e.getAttribute('aria-label') || e.title || '').trim().replace(/\s+/g, ' ').slice(0, 80);
-     if (!t) continue;
-     const href = (e.href || '').slice(0, 110);
-     // links with the same text and target are listed once; buttons are kept per position (five YES/NO rows are five rows)
-     const rr = e.getBoundingClientRect();
-     const k = t + '|' + href + '|' + e.tagName + (href ? '' : '|' + Math.round(rr.left) + ',' + Math.round(rr.top));
-     if (seen.has(k)) continue;
-     seen.add(e); seen.add(k);
-     const r = e.getBoundingClientRect();
-     const top = r.top + off[1], left = r.left + off[0];
-     buttons.push({text: t, tag: e.tagName.toLowerCase(), href: href,
-       in_viewport: top + r.height > 0 && top < topH, disabled: !!e.disabled,
-       x: Math.round(left + r.width / 2), y: Math.round(top + r.height / 2),
-       scroll_needed_px: Math.round(top + r.height / 2 - mid)});
+ const optText = e => clean((e.labels && e.labels[0] && e.labels[0].innerText) || e.getAttribute('aria-label') || e.value);
+ const reqd = e => !!(e.required || e.getAttribute('aria-required') === 'true');
+ const FILE_NAME = /[\w\-.()]+\.(pdf|docx?|rtf|txt|odt)\b/gi;
+ const REMOVE_CTL = /\b(remove|delete)\b/i;
+ // A file question's slot: the tightest ancestor holding this file input and no other, with its text.
+ const fileShown = (e, lab) => {   // -> {text, attached}: the attached file's name, else the slot's text minus the label
+   if (e.files && e.files.length) return {text: [...e.files].map(f => f.name).join(', '), attached: true};
+   let sec = null;
+   for (let c = e.parentElement, i = 0; i < 8 && c; i++, c = c.parentElement) {
+     if (c.querySelectorAll('input[type=file]').length > 1 || clean(c.innerText).length > 700) break;   // that text belongs to several slots
+     sec = c;
    }
+   if (sec) {   // uploaded files are listed beside the drop zone: a file name, or an item with a remove control
+     const names = [...new Set(clean(sec.innerText).match(FILE_NAME) || [])];
+     if (names.length) return {text: names.slice(0, 3).join(', '), attached: true};
+     for (const b of sec.querySelectorAll('button,[role=button],a')) {
+       if (!REMOVE_CTL.test(clean(b.innerText || b.getAttribute('aria-label') || b.title))) continue;
+       for (let c = b.parentElement; c && c !== sec.parentElement; c = c.parentElement) {
+         const t = clean(c.innerText).replace(clean(b.innerText), '').trim();
+         if (t) return {text: t.slice(0, 120), attached: true};
+       }
+     }
+   }
+   for (let c = e.parentElement, i = 0; i < 3 && c; i++, c = c.parentElement) {
+     if (c.querySelectorAll('input[type=file]').length > 1) break;
+     let t = clean(c.innerText); if (lab) t = t.split(lab).join(' ');
+     for (const l of e.labels || []) t = t.split(clean(l.innerText)).join(' ');
+     t = clean(t); if (t) return {text: t.slice(0, 200), attached: false};
+   }
+   return {text: '', attached: false}; };
+ const byKey = new Map();   // one question per radio group / checkbox group
+ const SELC = /(^|[\s_-])(selected|active|checked|pressed|is-?selected|is-?active)([\s_-]|$)/i;
+ const state = b => { for (const k of ['aria-pressed', 'aria-checked', 'aria-selected']) { const a = b.getAttribute(k); if (a === 'true' || a === 'false') return a === 'true'; }
+   const ds = b.getAttribute('data-state'); if (ds) return /^(on|checked|active|selected)$/.test(ds);
+   return SELC.test(b.className || '') ? true : null; };
+ const isTop = window.top === window;
+ for (const D of docs) {
+   // QUESTIONS: fields, radio / checkbox groups and Yes / No button rows, each with its control ref(s)
    for (const e of D.querySelectorAll('input,select,textarea,button[aria-haspopup=listbox]')) {
-     if (e.type === 'hidden' || !vis(e)) continue;
+     if (e.type === 'hidden') continue;
+     if (isTop && e.closest && e.closest(CHROME) && !e.closest(AREA)) continue;
+     const rc = /^(radio|checkbox)$/.test(e.type || '');
+     if (rc ? !vis(e) && !(e.labels && [...e.labels].some(vis))   // custom radios hide the input and show its label
+         : e.type === 'file' ? !vis(e) && !(e.parentElement && vis(e.parentElement))
+         : !vis(e) || (e.tagName === 'INPUT' && !shownCtrl(e))) continue;   // a 1px transparent validation input is not a question
      let lab = (e.labels && e.labels[0] ? e.labels[0].innerText : (e.getAttribute('aria-label') || e.placeholder || e.name || '')).trim().replace(/\s+/g, ' ').slice(0, 60);
      const aid = e.getAttribute('data-automation-id') || e.getAttribute('data-testid') || '';
      if (!lab && aid) lab = aid;
      const trap = /robots? only|do not enter|beecatcher|honeypot/i.test(lab + ' ' + aid + ' ' + (e.name || ''));
-     if (trap) lab = (lab || aid || e.name) + ' (TRAP FIELD: never fill)';
-     if (e.closest && e.closest('[role=dialog],[aria-modal=true]')) lab += ' [in popup]';
-     const filled = e.tagName === 'BUTTON' ? !/^(select one|select|choose|--|)$/i.test((e.innerText || '').trim()) : e.type === 'checkbox' || e.type === 'radio' ? e.checked : (inMulti(e) ? shownVal(e).length > 0 : (e.value || '').length > 0 || shownVal(e).length > 0);
-     if (e.getAttribute('aria-invalid') === 'true') lab += ' [INVALID]';
-     fields.push({label: lab, type: e.tagName === 'BUTTON' ? 'dropdown' : (e.type || e.tagName.toLowerCase()), required: !!(e.required || e.getAttribute('aria-required') === 'true'), filled: filled});
-     if (withValues && !trap && e.type !== 'password' && e.type !== 'file' && !(e.type === 'radio' && !e.checked) &&
-         (shownCtrl(e) || /^(radio|checkbox)$/.test(e.type))) {
-       const rq = !!(e.required || e.getAttribute('aria-required') === 'true');
-       let v;
-       if (e.type === 'radio') v = clean((e.labels && e.labels[0] && e.labels[0].innerText) || e.value);
-       else if (e.type === 'checkbox') v = e.checked ? 'checked' : 'unchecked';
-       else if (e.tagName === 'SELECT') v = clean(e.selectedOptions && e.selectedOptions[0] && e.selectedOptions[0].text);
-       else v = clean(shownVal(e) || e.value).slice(0, 300);
-       const q = e.type === 'checkbox' ? clean((e.labels && e.labels[0] && e.labels[0].innerText) || questionOf(e)).slice(0, 160) : questionOf(e, v);
-       answers.push({label: q, value: v, required: rq, type: e.tagName === 'BUTTON' ? 'dropdown' : (e.type || e.tagName.toLowerCase())});
+     const secret = e.type === 'password';
+     const combo = e.getAttribute('role') === 'combobox' || !!e.getAttribute('aria-autocomplete') || e.getAttribute('aria-haspopup') === 'listbox';
+     const type = e.tagName === 'BUTTON' ? 'dropdown' : /^select/.test(e.type || '') ? 'select' : e.tagName === 'INPUT' && combo ? 'combobox' : (e.type || e.tagName.toLowerCase());
+     const popup = !!(e.closest && e.closest('[role=dialog],[aria-modal=true]'));
+     const inv = e.getAttribute('aria-invalid') === 'true';
+     const ref = refOf(e);
+     const base = {ref: ref, required: reqd(e), invalid: inv, popup: popup, trap: trap, options: []};
+     if (e.type === 'radio' || (e.type === 'checkbox' && (() => { const g = e.closest('fieldset,[role=group]'); return g && g.querySelectorAll('input[type=checkbox]').length >= 2; })())) {
+       const g = e.closest(e.type === 'radio' ? 'fieldset,[role=radiogroup]' : 'fieldset,[role=group]');
+       const label = questionOf(e) || lab;
+       const key = g || (e.type + '|' + (e.name || '') + '|' + label);
+       let q = byKey.get(key);
+       if (!q) { q = Object.assign({}, base, {ref: '', label: label, type: e.type, filled: false}); byKey.set(key, q); questions.push(q); }
+       q.options.push({ref: ref, text: optText(e), selected: e.checked});
+       q.filled = q.filled || e.checked; q.required = q.required || base.required; q.invalid = q.invalid || inv;
+       if (withValues) q.value = q.options.filter(o => o.selected).map(o => o.text).join(', ');
+       continue;
      }
+     const fileInfo = e.type === 'file' ? fileShown(e, lab) : {text: '', attached: false}, fileName = fileInfo.text;
+     const filled = e.type === 'file' ? fileInfo.attached || /\.\w{2,5}\b/.test(fileName) : e.tagName === 'BUTTON' ? !/^(select one|select|choose|--|)$/i.test((e.innerText || '').trim()) : e.type === 'checkbox' ? e.checked : (inMulti(e) ? shownVal(e).length > 0 : (e.value || '').length > 0 || shownVal(e).length > 0);
+     const shown = secret || e.type === 'checkbox' ? '' : e.type === 'file' ? fileName : (e.tagName === 'SELECT' ? [...e.selectedOptions].map(o => clean(o.text)).join(', ') : clean(shownVal(e) || e.value).slice(0, 300));
+     let label = e.type === 'checkbox' ? clean((e.labels && e.labels[0] && e.labels[0].innerText) || questionOf(e)).slice(0, 160) : (questionOf(e, shown) || lab);
+     if (trap) label += ' (TRAP FIELD: never fill)';
+     const q = Object.assign({}, base, {label: label, type: type, filled: filled});
+     if (e.tagName === 'SELECT') {   // a native select lists its own options; picking needs no ref
+       q.multiple = e.multiple;
+       q.options = [...e.options].slice(0, 200).map(o => ({ref: '', text: clean(o.text), selected: o.selected}));
+     }
+     if (withValues && !trap && !secret) q.value = e.type === 'checkbox' ? (e.checked ? 'checked' : 'unchecked') : shown;
+     questions.push(q);
    }
-   if (withValues) for (const e of D.querySelectorAll('input[type=radio],input[type=checkbox]')) {
-     if (vis(e) || !e.labels || ![...e.labels].some(vis) || (e.type === 'radio' && !e.checked)) continue;
-     const lt = clean(e.labels[0].innerText);
-     answers.push({label: e.type === 'radio' ? questionOf(e) : lt.slice(0, 160), value: e.type === 'radio' ? lt : (e.checked ? 'checked' : 'unchecked'),
-                   required: !!e.required, type: e.type});
-   }
-   // Questions answered by a row of plain buttons (Yes / No) instead of radios: question text and which one is selected.
-   const SELC = /(^|[\s_-])(selected|active|checked|pressed|is-?selected|is-?active)([\s_-]|$)/i;
-   const state = b => { for (const k of ['aria-pressed', 'aria-checked', 'aria-selected']) { const a = b.getAttribute(k); if (a === 'true' || a === 'false') return a === 'true'; }
-     const ds = b.getAttribute('data-state'); if (ds) return /^(on|checked|active|selected)$/.test(ds);
-     return SELC.test(b.className || '') ? true : null; };
+   // A question answered by a row of plain buttons (Yes / No) instead of radios: question text and which one is selected.
    const rows = new Set();
    for (const b of D.querySelectorAll('button')) {
      const row = b.parentElement; if (!row || rows.has(row) || !vis(b)) continue;
@@ -115,10 +149,34 @@
      }
      if (!q) continue;   // a toolbar or tab row, not a question
      const st = bs.map(state); const anyKnown = st.some(s => s === true);
-     if (withValues) { const sel = bs.filter((x, i) => st[i] === true).map(x => clean(x.innerText));
-       answers.push({label: q, value: sel.length ? sel.join(', ') : (anyKnown ? '' : '(selected state not shown)'), required: false, type: 'buttons'}); }
-     choices.push({question: q, options: bs.map((x, i) => (x.innerText || '').trim().replace(/\s+/g, ' ') +
-       (st[i] === true ? ' [SELECTED]' : anyKnown ? '' : ' [?]')).join(' / ')});
+     bs.forEach(x => choiceBtns.add(x));
+     const opts = bs.map((x, i) => ({ref: refOf(x), text: clean(x.innerText), selected: st[i] === true ? true : anyKnown ? false : null}));
+     const sel = opts.filter(o => o.selected).map(o => o.text);
+     questions.push({ref: '', label: q, type: 'buttons', required: false, filled: anyKnown, invalid: false, popup: false, options: opts,
+       value: withValues ? (sel.length ? sel.join(', ') : (anyKnown ? '' : '(selected state not shown)')) : undefined});
+   }
+   // CLICKABLES: action controls by default (buttons and button-like elements, anything in a form, dialog or main
+   // area, every element of an embedded frame); other links are only counted. Location and role only, never words.
+   for (const e of D.querySelectorAll(SEL)) {
+     if (seen.has(e) || !vis(e) || choiceBtns.has(e) || e.matches('button[aria-haspopup=listbox]')) continue;   // those are listed as questions
+     const isField = e.tagName === 'INPUT' && !/^(submit|button|reset)$/i.test(e.type || '') || e.tagName === 'TEXTAREA' || e.tagName === 'SELECT';
+     const t = ((isField ? '' : (e.innerText || e.value)) || e.getAttribute('aria-label') || e.title || '').trim().replace(/\s+/g, ' ').slice(0, 80);
+     if (!t) continue;
+     const href = (e.href || '').slice(0, 110);
+     // links with the same text and target are listed once; buttons are kept per position (five YES/NO rows are five rows)
+     const rr = e.getBoundingClientRect();
+     const k = t + '|' + href + '|' + e.tagName + (href ? '' : '|' + Math.round(rr.left) + ',' + Math.round(rr.top));
+     if (seen.has(k)) continue;
+     seen.add(e); seen.add(k);
+     const role = e.getAttribute('role') || '';
+     const linkLike = (e.tagName === 'A' || role === 'link') && role !== 'button' && !/button|btn/i.test(e.className || '');
+     if (!showAll && isTop && linkLike && !(e.closest && e.closest(AREA))) { hidden++; continue; }
+     const r = e.getBoundingClientRect();
+     const top = r.top + off[1], left = r.left + off[0];
+     buttons.push({ref: refOf(e), text: t, tag: e.tagName.toLowerCase(), href: href,
+       in_viewport: top + r.height > 0 && top < topH, disabled: !!e.disabled,
+       x: Math.round(left + r.width / 2), y: Math.round(top + r.height / 2),
+       scroll_needed_px: Math.round(top + r.height / 2 - mid)});
    }
    for (const e of D.querySelectorAll('[role=alert],[aria-live=assertive],[class*=error],[class*=Error],[class*=invalid-feedback],[data-automation-id*=error],[id*=error]')) {
      if (e.tagName === 'INPUT' || e.tagName === 'FORM' || !vis(e)) continue;
@@ -126,9 +184,12 @@
      if (t && t.length <= 200 && !errors.includes(t) && !errors.some(x => x.includes(t))) errors.push(t);
    }
  }
- return {url: location.href, title: document.title, visibility: document.visibilityState, choices: choices.slice(0, 40), errors: errors.slice(0, 20), answers: answers.slice(0, 150),
+ // what each field shows, for the answers file: groups with nothing chosen and secret fields are left out
+ const answers = withValues ? questions.filter(q => q.value !== undefined && !(/^(radio|checkbox)$/.test(q.type) && q.options.length && !q.value))
+   .map(q => ({label: q.label, value: q.value, required: q.required, type: q.type})) : [];
+ return {url: location.href, title: document.title, visibility: document.visibilityState, questions: questions.slice(0, 100), errors: errors.slice(0, 20), answers: answers.slice(0, 150), hidden: hidden,
    text: document.body ? document.body.innerText : '',
    scrollY: Math.round(scrollY), page_height: document.documentElement.scrollHeight, viewport_height: innerHeight,
    at_bottom: scrollY + innerHeight >= document.documentElement.scrollHeight - 2,
-   ready: document.readyState, buttons: buttons.slice(0, 80), fields: fields.slice(0, 80)};
+   ready: document.readyState, buttons: buttons.slice(0, 80)};
 }

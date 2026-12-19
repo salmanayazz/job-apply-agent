@@ -6,14 +6,15 @@
   llm_settings.py set provider FIELD VALUE     change the shared provider (provider, base_url)
   llm_settings.py set ROLE FIELD VALUE   change a role field (model, effort)
   llm_settings.py set pipeline FIELD VALUE    change a pipeline setting (paused, digest_hour, timezone,
-                                         preferences, poll.<source id>)
+                                         preferences, context_tokens, poll.<source id>)
   llm_settings.py set retry FIELD VALUE  change the retry setting (model, effort, all)
   llm_settings.py set-key                read the API key from stdin and store it
   llm_settings.py json                   everything as JSON (what the review UI shows)
 
 One provider (and one API key) serves every role. Roles: screener (decides whether a listing is worth applying to),
-tailor (tailors the resume), applicant (fills in the form); each has its own model and effort. The applicant also has a
-retry model and effort: a listing that failed for a reason a stronger model could fix is tried once more with them (an
+tailor (tailors the resume), applicant (navigates the site), answerer (decides the answers on a form page) and driver
+(sets them on the page); each has its own model and effort. An empty answerer or driver field means "same as the
+applicant" and follows it when the applicant changes. The applicant also has a retry model and effort (its answerer and driver use them too): a listing that failed for a reason a stronger model could fix is tried once more with them (an
 empty retry model turns retries off; `all` retries every FAILED, not only model-caused ones). Kept in
 data/llm_settings.json (written atomically). The key lives in the secrets folder, in llm_keys.env, as LLM_API_KEY=... (mode
 600) and falls back to the LLM_API_KEY environment variable; this file can store it and say whether it is set, and only
@@ -33,7 +34,9 @@ DATA = os.environ.get('JOB_APPS_DATA_DIR') or config.DATA_DIR
 PATH = os.path.join(DATA, 'llm_settings.json')
 KEYS_FILE = os.path.join(config.SECRETS_DIR, 'llm_keys.env')
 
-ROLES = ('screener', 'tailor', 'applicant')
+ROLES = ('screener', 'tailor', 'applicant', 'answerer', 'driver')
+HELPER_ROLES = ('answerer', 'driver')  # the applicant's helpers: an empty field follows the applicant's setting
+RETRY_ROLES = ('applicant',) + HELPER_ROLES
 PROVIDERS = ('anthropic', 'openai', 'gemini', 'openai-compatible')
 EFFORTS = ('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 PROVIDER_FIELDS = ('provider', 'base_url')
@@ -43,7 +46,8 @@ DEFAULT_PROVIDER = {'provider': 'anthropic', 'base_url': ''}
 DEFAULT_ROLE = {'model': '', 'effort': 'off'}
 RETRY_FIELDS = ('model', 'effort', 'all')
 DEFAULT_RETRY = {'model': '', 'effort': 'off', 'all': False}
-DEFAULT_PIPELINE = {'preferences': '', 'poll': {}, 'paused': False, 'digest_hour': 23, 'timezone': ''}
+DEFAULT_PIPELINE = {'preferences': '', 'poll': {}, 'paused': False, 'digest_hour': 23, 'timezone': '', 'context_tokens': 200000}
+CONTEXT_TOKENS_RANGE = (20000, 1000000)
 DEFAULT_POLL_MINUTES = 60
 
 
@@ -71,14 +75,18 @@ def retry():
 
 
 def role(name, variant=''):
-    """One role's settings: {model, effort} (defaults filled in). variant 'retry' (applicant only) gives the retry model."""
+    """One role's settings: {model, effort} (defaults filled in; the helpers' unset fields follow the applicant's).
+    variant 'retry' (the applicant and its helpers) gives the retry model."""
     if name not in ROLES:
         raise Err('unknown role %r (known: %s)' % (name, ', '.join(ROLES)))
     if variant:
-        if variant != 'retry' or name != 'applicant':
-            raise Err('only the applicant has a retry variant')
+        if variant != 'retry' or name not in RETRY_ROLES:
+            raise Err('only the applicant and its helpers have a retry variant')
         return {k: retry()[k] for k in ROLE_FIELDS}
-    return dict(DEFAULT_ROLE, **{k: v for k, v in (_saved().get('roles') or {}).get(name, {}).items() if k in ROLE_FIELDS})
+    own = {k: v for k, v in (_saved().get('roles') or {}).get(name, {}).items() if k in ROLE_FIELDS}
+    if name in HELPER_ROLES:
+        return dict(role('applicant'), **{k: v for k, v in own.items() if v})
+    return dict(DEFAULT_ROLE, **own)
 
 
 def pipeline():
@@ -157,13 +165,29 @@ def set_provider(**fields):
 
 
 def set_role(name, **fields):
+    """Change a role's model or effort. A helper's empty value makes it follow the applicant again."""
     role(name)
-    _set_fields('roles', name, ROLE_FIELDS, fields)
+    if name in HELPER_ROLES:
+        follow = [k for k, v in fields.items() if k in ROLE_FIELDS and not str(v).strip()]
+        _unset(name, follow)
+        fields = {k: v for k, v in fields.items() if k not in follow}
+    if fields:
+        _set_fields('roles', name, ROLE_FIELDS, fields)
     return role(name)
 
 
 def _bool(v):
     return v if isinstance(v, bool) else str(v).lower() in ('1', 'true', 'yes', 'on')
+
+
+def _unset(name, fields):
+    """Forget a role's saved fields, so they follow the default again."""
+    d = _saved()
+    cur = (d.get('roles') or {}).get(name) or {}
+    if any(k in cur for k in fields):
+        for k in fields:
+            cur.pop(k, None)
+        _write(d)
 
 
 def set_retry(**fields):
@@ -189,7 +213,8 @@ def _positive(field, v, lo, hi):
 
 
 def set_pipeline(**fields):
-    """paused, digest_hour (local), timezone (IANA name, '' = the system's), preferences, poll (a dict of source id -> minutes)."""
+    """paused, digest_hour (local), timezone (IANA name, '' = the system's), preferences, poll (a dict of source id -> minutes),
+    context_tokens (how much conversation the applicant keeps before older steps are summarized)."""
     d = _saved()
     p = dict(d.get('pipeline') or {})
     for k, v in fields.items():
@@ -200,6 +225,11 @@ def set_pipeline(**fields):
         elif k == 'timezone':
             p[k] = str(v).strip()
             _zone(p[k])
+        elif k == 'context_tokens':  # empty: the default
+            if str(v).strip():
+                p[k] = _positive(k, v, *CONTEXT_TOKENS_RANGE)
+            else:
+                p.pop(k, None)
         elif k == 'preferences':
             p[k] = str(v)
         elif k == 'poll':
@@ -260,7 +290,10 @@ def set_key(value):
 
 def as_json():
     """Everything the UI shows. The provider carries key_set (true/false), never the key."""
-    return {'provider': dict(provider(), key_set=key_set()), 'roles': {n: role(n) for n in ROLES}, 'retry': retry(), 'pipeline': pipeline(),
+    roles = {n: role(n) for n in ROLES}
+    for n in HELPER_ROLES:  # as saved: an empty field means "same as the applicant"
+        roles[n] = {k: ((_saved().get('roles') or {}).get(n) or {}).get(k) or '' for k in ROLE_FIELDS}
+    return {'provider': dict(provider(), key_set=key_set()), 'roles': roles, 'retry': retry(), 'pipeline': pipeline(),
             'providers': list(PROVIDERS), 'efforts': list(EFFORTS), 'default_poll_minutes': DEFAULT_POLL_MINUTES}
 
 
@@ -274,8 +307,8 @@ def apply(body):
         set_provider(**pv)
     if api_key:
         set_key(api_key)
-    for n, r in (body.get('roles') or {}).items():
-        r = {k: v for k, v in dict(r).items() if k in ROLE_FIELDS}
+    for n, fields in (body.get('roles') or {}).items():  # a helper's empty field follows the applicant
+        r = {k: v for k, v in dict(fields).items() if k in ROLE_FIELDS}
         if r:
             set_role(n, **r)
     rt = {k: v for k, v in dict(body.get('retry') or {}).items() if k in RETRY_FIELDS}
@@ -292,8 +325,9 @@ def main(argv):
         j = as_json()
         pv = j['provider']
         print('provider\t%s\t%s\tkey %s' % (pv['provider'], pv['base_url'] or '-', 'set' if pv['key_set'] else 'NOT set'))
-        for n, r in j['roles'].items():
-            print('%s\t%s\teffort=%s' % (n, r['model'] or '-', r['effort']))
+        for n in j['roles']:
+            r = role(n)
+            print('%s\t%s\teffort=%s%s' % (n, r['model'] or '-', r['effort'], ' (same as applicant)' if n in HELPER_ROLES and not any(j['roles'][n].values()) else ''))
         rt = j['retry']
         print('retry\t%s\teffort=%s\tall=%s' % (rt['model'] or '-', rt['effort'], rt['all']))
         p = j['pipeline']

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Self test for custom dropdowns (Workday/Oracle/react-select style), hidden radios, ARIA checkboxes, open shadow
 roots, and same-origin and CROSS-ORIGIN iframes. Own headless Firefox by default (see selftest_lib.py)."""
+import json
 import os
 import re
 import sys
@@ -27,6 +28,11 @@ HTML = """<!doctype html><title>WIDGETS</title><body>
 <script>const r=document.getElementById('host').attachShadow({mode:'open'});
 r.innerHTML='<label>Given name <input id=gn type=text></label> <button id=nx onclick="this.dataset.hit=1">Continue</button>';</script>
 </body>"""
+
+# A custom dropdown whose list renders as elements (for dropdown --ref --list, then click --ref on an option).
+DDREF = """<!doctype html><title>DDREF</title><form><label>Phone type</label>
+<button id=dd type=button aria-haspopup=listbox onclick="if(!document.getElementById('lb')){const u=document.createElement('ul');u.id='lb';u.setAttribute('role','listbox');
+ for(const t of ['Home','Mobile','Work']){const li=document.createElement('li');li.setAttribute('role','option');li.textContent=t;li.onclick=()=>{document.getElementById('dd').innerText=t;u.remove();};u.appendChild(li);} document.body.appendChild(u);}">Select One</button></form>"""
 
 # Cross-origin: the outer page is served from 127.0.0.1, the form iframe from localhost (a different site).
 XFORM = """<!doctype html><title>EMBED</title><body>
@@ -95,6 +101,16 @@ bx.forEach((b,i)=>{ b.addEventListener('focus',()=>{ const f=bx.findIndex(x=>!x.
  for(const t of ['Male','Female','Decline']){const li=document.createElement('li');li.setAttribute('role','option');li.textContent=t;li.onclick=()=>{u.remove(); setTimeout(()=>{document.getElementById('gd').innerText=t;},900);};u.appendChild(li);} document.body.appendChild(u);}">Select</button>
 </body>"""
 
+# Workday-style upload: the real file input is hidden, a "Select files" button is shown, uploaded files are listed in a sibling.
+WDFILE = """<!doctype html><title>WDFILE</title><body><main>
+<div id=s1><div>Resume/CV</div><div><div><button id=sel type=button>Select files</button><input type=file id=h1 style="position:absolute;width:1px;height:1px;opacity:0"></div>
+ <div id=list><div><span>resume.pdf</span> <button type=button aria-label="Delete resume.pdf">Delete</button></div></div></div></div>
+<div id=s2><div>Cover letter</div><div><button id=sel2 type=button>Select files</button><input type=file id=h2 style="position:absolute;width:1px;height:1px;opacity:0"></div></div>
+<p id=plain>Not a file slot</p>
+<div id=s3><div>Transcript</div><div><div><button id=sel3 type=button>Select files</button><input type=file id=h3 style="position:absolute;width:1px;height:1px;opacity:0"></div>
+ <ul id=lst><li><span>Transcript upload</span> <button type=button>Remove</button></li></ul></div></div>
+</main><nav><input id=navq aria-label="Site search"></nav></body>"""
+
 T = Harness()
 import answers as A  # noqa: E402  (after Harness: it points the answers files at the test folder)
 A.set_current('https://jobright.ai/jobs/info/' + 'a' * 24, 'Test Co - Widget Intern')
@@ -135,8 +151,8 @@ try:
     T.check('upload reaches a file input inside a same-origin iframe', rc == 0 and '1 file' in o, o)
     dom = tab.dom()
     T.check('inspector lists shadow-root fields, dropdown triggers and iframe fields', 'Given name' in dom and 'dropdown' in dom and 'Frame email [in iframe' in dom, dom[-600:])
-    m = re.search(r'\n  Degree \|[^\n]*', dom)
-    T.check('inspector reports the react-select Degree as filled', m and m.group(0).strip().endswith('True'), m.group(0) if m else dom[-300:])
+    m = re.search(r'\n  e\d+ \| Degree \|[^\n]*', dom)
+    T.check('inspector reports the react-select Degree as filled', m and m.group(0).strip().endswith('filled=True'), m.group(0) if m else dom[-300:])
 
     r2 = T.open(RUN2)
     rc, o = r2.act('upload', '--sel', '#dz', '--file', up)
@@ -174,8 +190,9 @@ try:
     rc, o = r2.act('check', '--label', 'No', '--near', 'question that is not on the page')
     T.check('--near text that is not on the page matches nothing (no guess)', rc == 1 and 'no visible element' in o, o)
     dom = r2.dom()
-    T.check('inspector lists Yes/No button rows with question and selected answer',
-            'Do you require visa sponsorship now or in the future? | Yes [SELECTED] / No' in dom and 'legally authorized to work in Canada? | Yes / No [SELECTED]' in dom, dom[-900:])
+    T.check('inspector lists Yes/No button rows as questions with each option, its ref and the selected one',
+            re.search(r'\n  - \| Do you require visa sponsorship now or in the future\? \| buttons[^\n]*\n      e\d+ \| Yes \[SELECTED\]\n      e\d+ \| No\n', dom)
+            and re.search(r'legally authorized to work in Canada\? \| buttons[^\n]*\n      e\d+ \| Yes\n      e\d+ \| No \[SELECTED\]\n', dom), dom[-900:])
 
     w = T.open(WDQ)
     rc, o = w.act('dropdown', '--label', 'require sponsorship', '--value', 'Yes')
@@ -215,11 +232,46 @@ try:
     rc, o = r3.act('dropdown', '--label', 'Gender', '--value', 'Male')
     T.check('dropdown that closes and shows the pick late is not taken for a category (other options on the page)', rc == 0 and 'category' not in o and r3.js("document.getElementById('gd').innerText") == 'Male', o)
 
+    # dropdown --ref --list leaves the list open and prints each option with a ref; the pick is a click --ref
+    dd = T.open(DDREF)
+    q = json.loads(dd.dom('--json'))['questions']
+    ref = next(x['ref'] for x in q if x['type'] == 'dropdown')
+    rc, o = dd.act('dropdown', '--ref', ref, '--list')
+    m = re.search(r'\n  (e\d+) \| Mobile', o)
+    T.check('dropdown --ref --list prints the options with refs and leaves the list open', rc == 0 and m and 'left open' in o, o)
+    rc, o = dd.act('click', '--ref', m.group(1)) if m else (1, 'no option ref')
+    T.check('an option picked by click --ref', rc == 0 and dd.js("document.getElementById('dd').innerText") == 'Mobile', o)
+    rc, o = dd.act('dropdown', '--ref', ref, '--list', '--json')
+    line = next((l for l in o.splitlines() if l.startswith('{')), '{}')
+    d = json.loads(line)
+    T.check('dropdown --list --json prints one JSON line: all options with refs, original case, list left open',
+            rc == 0 and [x['text'] for x in d.get('options', [])] == ['Home', 'Mobile', 'Work'] and d.get('n') == 3 and d.get('left_open') is True
+            and all(re.match(r'^e\d+$', x['ref']) for x in d['options']), o)
+
+    wf = T.open(WDFILE)
+    jq = json.loads(wf.dom('--json'))['questions']
+    fq = [q for q in jq if q['type'] == 'file']
+    T.check('file question: uploaded file listed beside the drop zone is shown and counts as filled',
+            len(fq) == 3 and fq[0]['filled'] and 'resume.pdf' in json.dumps(fq[0]) and not fq[1]['filled'] and fq[2]['filled'], fq)
+    T.check('questions inside nav/header chrome are left out', not any('Site search' in q['label'] for q in jq), jq)
+    btn = next((b['ref'] for b in json.loads(wf.dom('--json'))['buttons'] if b['text'] == 'Select files'), '')
+    rc, o = wf.act('upload', '--ref', btn, '--file', up)
+    T.check('upload --ref on the "Select files" button uploads into its hidden input',
+            rc == 0 and wf.js("document.getElementById('h1').files.length") == 1 and 'file input' in o, o)
+    pref = wf.js("(() => { const p = document.getElementById('plain'); p.setAttribute('data-agent-ref', 'e99999'); return 'e99999'; })()")
+    rc, o = wf.act('upload', '--ref', pref, '--file', up)
+    T.check('upload --ref on an element with no file input nearby errors clearly', rc == 1 and 'is not a file slot' in o, o)
+
     x = T.open(url=srv.url('/outer'), wait=2.5)
     T.check('test setup: the embed iframe really is cross-origin', x.js("document.getElementById('gh').contentDocument === null") is True)
     dom = x.dom()
     T.check('inspector reads fields inside a cross-origin iframe', 'Legal first name [in iframe localhost]' in dom and 'Submit application [in iframe localhost]' in dom, dom[-600:])
-    rc, o = x.act('type', '--label', 'Legal first name', '--value', 'Ann')
+    jq = json.loads(x.dom('--json'))['questions']
+    fref = next((q['ref'] for q in jq if q['label'] == 'Legal first name'), '')
+    T.check('refs in an iframe carry the frame prefix', re.match(r'^f\d+:e\d+$', fref), jq)
+    rc, o = x.act('type', '--ref', fref, '--value', 'Bea')
+    T.check('type by a frame ref (f<K>:eN) into a cross-origin iframe field', rc == 0 and x.js("document.getElementById('xn').value", 'localhost') == 'Bea', o)
+    rc, o = x.act('type', '--label', 'Legal first name', '--value', 'Ann', '--clear')
     T.check('type into a cross-origin iframe field', rc == 0 and x.js("document.getElementById('xn').value", 'localhost') == 'Ann', o)
     rc, o = x.act('check', '--label', 'I accept the privacy notice')
     T.check('check a box in a cross-origin iframe', rc == 0 and x.js("document.getElementById('xc').checked", 'localhost') is True, o)
@@ -237,7 +289,7 @@ try:
     dom = x.dom('--text')
     T.check('inspector prints validation messages and the text of a cross-origin iframe',
             'ERROR / VALIDATION MESSAGES SHOWN:\n  Resume is required [in iframe localhost]' in dom and 'PAGE TEXT [in iframe localhost]' in dom, dom[-900:])
-    T.check('browser still up and no tab closed by the tools', T.page_count() == T.before + 5)
+    T.check('browser still up and no tab closed by the tools', T.page_count() == T.before + 7)
 finally:
     srv.stop()
     T.finish()

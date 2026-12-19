@@ -75,9 +75,19 @@ def log(msg):
     agent_log.append_pipeline(line)
 
 
+class _Conn(sqlite3.Connection):
+    """A connection that `with` also closes: sqlite3's own __exit__ only commits, so each
+    `with connect()` in the long-running service leaked a file handle until it hit the fd limit."""
+    def __exit__(self, *exc):
+        try:
+            return super().__exit__(*exc)
+        finally:
+            self.close()
+
+
 def connect():
     os.makedirs(os.path.dirname(DB), exist_ok=True)
-    c = sqlite3.connect(DB, timeout=30, isolation_level=None)
+    c = sqlite3.connect(DB, timeout=30, isolation_level=None, factory=_Conn)
     c.row_factory = sqlite3.Row
     c.execute('PRAGMA journal_mode=WAL')
     c.executescript(SCHEMA)
@@ -448,7 +458,7 @@ def apply_listing(r, tailor_model=None, applicant_model=None):
             log('tailor %s: %s' % (r['company'], t.output.result if t.ok else t.error))  # informational: never stops the listing
             set_state(uk, 'applying')
         task = roles.listing_task(row, run_log, 'The agent browser is already started.' + (('\n\n' + retry_note(r)) if is_retry else ''))
-        res = roles.run_role('applicant', task, model=applicant_model, variant=variant)
+        res = roles.run_role('applicant', task, model=applicant_model, variant=variant, row=row)
         if not res.ok and is_blocker(res.error):
             set_state(uk, 'queued', 'waiting: ' + res.error[:200], day='')
             return '', res.error

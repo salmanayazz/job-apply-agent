@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""The pipeline's three agents: screener, tailor and applicant.
+"""The pipeline's agents: screener, tailor and applicant, plus the applicant's two helpers, answerer and driver.
 
 Each role is a Pydantic AI agent made from its prompt file (prompts/), its tools (tools.py), a typed output, a request
 limit and a wall-clock limit. run_role() runs one and never raises: it returns a Result with the output or the error.
 
   screener   prompts/screener_prompt.md          decides queue or reject for one listing (graduation, degree, preferences)
   tailor     prompts/resume_tailor_prompt.md     makes the tailored resume copy and validates it
-  applicant  prompts/application_prompt.md       fills in and submits the application in the browser
+  applicant  prompts/application_prompt.md       the navigator: opens the listing, signs in, moves between pages, submits
+  answerer   prompts/answerer_prompt.md          decides the answer to every question on one form page (no browser)
+  driver     prompts/driver_prompt.md            sets those answers on the page with the browser scripts
+The applicant calls the answerer and the driver through its fill_page tool (fill_page.py); they share its usage limits and run log.
 """
 import asyncio
 import dataclasses
@@ -22,12 +25,17 @@ import llm_settings  # noqa: E402
 import history  # noqa: E402
 import agent_log  # noqa: E402
 import tools  # noqa: E402
+import fill_page  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 
 PROMPTS = os.path.join(config.REPO, 'prompts')
-PROMPT_FILES = {'screener': 'screener_prompt.md', 'tailor': 'resume_tailor_prompt.md', 'applicant': 'application_prompt.md'}
-# model requests allowed, and wall-clock seconds (the applicant's own budget.py clock is 15 minutes)
-LIMITS = {'screener': (15, 300), 'tailor': (80, 1200), 'applicant': (250, 1500)}
+PROMPT_FILES = {'screener': 'screener_prompt.md', 'tailor': 'resume_tailor_prompt.md', 'applicant': 'application_prompt.md',
+                'answerer': 'answerer_prompt.md', 'driver': 'driver_prompt.md'}
+# Model requests allowed and wall-clock seconds per run (the applicant's budget.py clock is 15 minutes). The answerer's
+# and driver's limits are per call; fill_page also caps them by what the applicant has left. A page takes one answerer
+# call and up to three driver calls, so the applicant's time covers several pages.
+LIMITS = {'screener': (15, 300), 'tailor': (80, 1200), 'applicant': (300, 2700), 'answerer': (20, 150), 'driver': (40, 240)}
+SUB_CONTEXT_TOKENS = 60000  # context budget of the answerer and driver (they start fresh on every page)
 
 
 class ScreenerOut(BaseModel):
@@ -59,7 +67,36 @@ class ApplicantOut(BaseModel):
         'agent when the problem was in how you handled the page; empty for any other status'))
 
 
-OUTPUTS = {'screener': ScreenerOut, 'tailor': TailorOut, 'applicant': ApplicantOut}
+class Answer(BaseModel):
+    ref: str = Field(description='the question ref from the input')
+    label: str = ''
+    action: Literal['set', 'keep', 'skip'] = Field(description='set: change the field to value; keep: it already shows the right value; skip: leave it')
+    value: str = Field(default='', description='for set: the exact value; for several picks, one pick per line')
+    why: str = Field(default='', description='the source of the value, in a few words')
+
+
+class Problem(BaseModel):
+    label: str = Field(description='the field label as shown')
+    kind: Literal['missing_fact', 'must_not_guess', 'other']
+    detail: str = ''
+
+
+class AnswererOut(BaseModel):
+    answers: list[Answer]
+    problems: list[Problem] = []
+
+
+class DriverResult(BaseModel):
+    ref: str
+    status: Literal['done', 'failed']
+    note: str = Field(default='', description='what was done, or what went wrong')
+
+
+class DriverOut(BaseModel):
+    results: list[DriverResult]
+
+
+OUTPUTS = {'screener': ScreenerOut, 'tailor': TailorOut, 'applicant': ApplicantOut, 'answerer': AnswererOut, 'driver': DriverOut}
 
 
 @dataclasses.dataclass
@@ -81,10 +118,18 @@ def prompt_text(role):
         return f.read()
 
 
-def history_kwargs():
+def context_tokens(role):
+    """The history budget of a role: the Settings value for the applicant, a smaller fixed one for its helpers, else None."""
+    if role == 'applicant':
+        return llm_settings.pipeline()['context_tokens']
+    return SUB_CONTEXT_TOKENS if role in ('answerer', 'driver') else None
+
+
+def history_kwargs(role='screener'):
     """Agent keyword arguments that install the history processor (history.py)."""
     from pydantic_ai.capabilities import ProcessHistory
-    return {'capabilities': [ProcessHistory(history.make_processor())]}
+    budget = context_tokens(role)
+    return {'capabilities': [ProcessHistory(history.make_processor(**({'token_budget': budget} if budget else {})))]}
 
 
 def build_agent(role, model=None, settings=None, variant=''):
@@ -93,7 +138,7 @@ def build_agent(role, model=None, settings=None, variant=''):
     if model is None:
         model, settings = llm.model_for(role, variant)
     return Agent(model, instructions=prompt_text(role), output_type=OUTPUTS[role], tools=tools.tools_for(role),
-                 model_settings=settings or None, retries=2, **history_kwargs())
+                 deps_type=fill_page.FillDeps, model_settings=settings or None, retries=2, **history_kwargs(role))
 
 
 def listing_task(row, run_log='', extra=''):
@@ -117,18 +162,23 @@ def model_label(role, model, variant=''):
         return ''
 
 
-def run_role(role, task, model=None, settings=None, seconds=None, variant=''):
+def run_role(role, task, model=None, settings=None, seconds=None, variant='', helpers=None, runner=None, row=None):
     """Run a role on a task. Returns a Result; an error (model, limit, timeout, bad output) is in Result.error.
-    variant 'retry' runs the applicant on its retry model. The run is logged as it goes (agent_log.py)."""
+    variant 'retry' runs the applicant, and its answerer and driver, on the retry model. row: the listing, for
+    fill_page. The run is logged as it goes (agent_log.py). helpers ({'answerer': model, 'driver': model}) and runner
+    (replaces how fill_page runs browser scripts) are for the selftests."""
     from pydantic_ai import UsageLimits
     requests, secs = LIMITS[role]
     t0 = time.time()
     rl = agent_log.RunLog(role, task, model_label(role, model, variant))
     try:
         agent = build_agent(role, model, settings, variant)
+        deps = fill_page.FillDeps(task=task, row=row or {}, variant=variant, models=helpers or {}, log=rl,
+                                  runner=runner or fill_page.default_runner, request_limit=requests,
+                                  deadline=time.monotonic() + (seconds or secs))
 
         async def go():
-            async with agent.iter(task, usage_limits=UsageLimits(request_limit=requests)) as run:
+            async with agent.iter(task, deps=deps, usage_limits=UsageLimits(request_limit=requests)) as run:
                 async for node in run:
                     rl.node(node)
             return run.result

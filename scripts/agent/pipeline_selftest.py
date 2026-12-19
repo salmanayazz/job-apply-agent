@@ -325,6 +325,10 @@ check('recover: a listing with no record goes back to the queue', pipeline.get('
 check('setup errors are blockers', pipeline.is_blocker('ModelAuthenticationError: x') and not pipeline.is_blocker('RuntimeError: x'))
 s = pipeline.status()
 check('status document', set(s) >= {'paused', 'counts', 'listings', 'collected', 'started_today', 'open_questions'} and json.dumps(s))
+fds = len(os.listdir('/proc/self/fd'))
+for _ in range(50):
+    pipeline.meta_get('nothing')
+check('`with connect()` closes its connection (no fd leak)', len(os.listdir('/proc/self/fd')) <= fds + 2)
 llm_settings.set_pipeline(paused=True)
 check('pause flag in status', pipeline.status()['paused'] is True)
 print('SUMMARY %d/%d' % (sum(res), len(res)))

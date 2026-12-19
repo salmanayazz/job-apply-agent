@@ -4,7 +4,9 @@
 Discord kept logging out of the patched Firefox profile, so Discord has a Chrome of its own: profile
 ~/chrome-agent (JOB_APPS_CHROME_PROFILE), debugging port 9223 (JOB_APPS_CHROME_PORT), headless, started for
 one reading and stopped afterwards so the cookies are flushed to the profile. It never touches the Firefox
-daemon, so it is safe while a run is applying.
+daemon, so it is safe while a run is applying. Chrome dies with the reader that started it, even when the reader
+is SIGKILLed (collect.py's timeout does that); a leftover headless Chrome on the profile is stopped before a new one
+starts, and a reader never talks to a Chrome it did not start (one leftover served stale reads for 20 h).
 
   chrome_cdp.py login    open a visible Chrome on the VNC display (:2) with that profile so the owner can sign in
                          to Discord by hand once; close the window when done
@@ -67,9 +69,51 @@ def _http(path, method='GET'):
         return json.loads(r.read().decode() or 'null')
 
 
+def _profile_chromes():
+    """Main processes of any Chrome on PROFILE, as (pid, cmdline args)."""
+    out = []
+    for d in os.listdir('/proc'):
+        if not d.isdigit():
+            continue
+        try:
+            with open('/proc/%s/cmdline' % d, 'rb') as f:
+                argv = f.read().decode('utf-8', 'replace').replace('\0', ' ').split()  # Chrome rewrites its title space-joined
+        except OSError:
+            continue
+        if argv and '--user-data-dir=' + PROFILE in argv and not any(a.startswith('--type=') for a in argv):
+            out.append((int(d), argv))
+    return out
+
+
+def _stop_leftovers():
+    """A reader killed before its finally (e.g. collect.py's timeout SIGKILLs it) left its headless Chrome
+    running: it holds the profile lock, so a new Chrome would abort and the reader would talk to the stale one.
+    Stop such leftovers; refuse if the owner's visible sign-in window (`login`) has the profile open."""
+    left = _profile_chromes()
+    if any('--headless=new' not in argv for _, argv in left):
+        raise RuntimeError('a visible Chrome has the profile %s open (chrome_cdp.py login?); close it first' % PROFILE)
+    for sig, wait in ((signal.SIGTERM, 15), (signal.SIGKILL, 5)):
+        for pid, _ in left:
+            with contextlib.suppress(Exception):
+                os.killpg(pid, sig) if os.getpgid(pid) == pid else os.kill(pid, sig)
+        for _ in range(wait * 4):
+            left = _profile_chromes()
+            if not left:
+                return
+            time.sleep(0.25)
+    raise RuntimeError('a leftover Chrome on %s (pid %s) did not stop' % (PROFILE, ', '.join(str(p) for p, _ in left)))
+
+
+def _die_with_parent():
+    """In the Chrome child: get SIGTERM when the reader that started it dies, even by SIGKILL."""
+    import ctypes
+    ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
+
+
 @contextlib.contextmanager
 def chrome(url='about:blank', headless=True):
     """Start Chrome on the profile, yield the first Page, then stop Chrome (SIGTERM, so cookies are written)."""
+    _stop_leftovers()
     args = ['google-chrome', '--remote-debugging-port=%d' % PORT, '--user-data-dir=' + PROFILE, '--no-first-run',
             '--no-default-browser-check', '--window-size=1280,900', url]
     env = dict(os.environ)
@@ -78,12 +122,15 @@ def chrome(url='about:blank', headless=True):
     else:
         env['DISPLAY'] = config.DISPLAY
     log = open(os.path.join(config.CACHE_DIR, 'chrome-discord.log'), 'ab') if os.path.isdir(config.CACHE_DIR) else subprocess.DEVNULL
-    proc = subprocess.Popen(args, env=env, stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
+    proc = subprocess.Popen(args, env=env, stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True,
+                            preexec_fn=_die_with_parent)
     page = None
     try:
         target = None
         for _ in range(60):
             time.sleep(0.5)
+            if proc.poll() is not None:  # never fall back to some other Chrome that answers on the port
+                raise RuntimeError('Chrome exited at start (code %s); see chrome-discord.log in %s' % (proc.returncode, config.CACHE_DIR))
             try:
                 target = next((t for t in _http('/json/list') if t.get('type') == 'page'), None)
             except Exception:

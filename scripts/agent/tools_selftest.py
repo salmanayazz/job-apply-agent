@@ -29,9 +29,9 @@ if shutil.which('bash'):
     check('shell output and exit code', 'hello' in out and 'oops' in out and '[exit 3]' in out, out)
     check('shell timeout', 'timed out' in tools.run_shell('sleep 5', timeout=1))
     check('shell guard', 'refused' in tools.shell('cat secrets/jobs.env'))
-    rs = tools.restricted_shell(r'echo\s', 'echo')
-    check('restricted shell runs the allowed command', 'ok' in rs('echo ok'))
-    check('restricted shell refuses others', 'refused' in rs('ls') and 'refused' in rs('echo ok; ls') and 'refused' in rs('echo $(ls)'))
+    check('run(): argv without a shell, stdout, stderr and code', tools.run([sys.executable, '-c', 'import sys; print("hi"); sys.stderr.write("w"); sys.exit(3)']) == ('hi\n', 'w', 3))
+    check('run(): a missing program is a clear error, not a raise', tools.run(['no-such-program-xyz'])[2] is None)
+    check('run(): a timeout gives no exit code', tools.run([sys.executable, '-c', 'import time; time.sleep(5)'], timeout=1)[2] is None)
 else:
     print('SKIP shell tests: bash is not available')
 d = tempfile.mkdtemp()
@@ -51,6 +51,47 @@ if not shutil.which('xdotool'):
     check('desktop tools say what is missing', 'xdotool' in tools.screen_key('Return'))
 else:
     print('SKIP desktop tools: xdotool is installed, a real desktop would be driven')
-check('tool sets', {r: len(tools.tools_for(r)) for r in tools.TOOLSETS} == {'screener': 1, 'tailor': 1, 'applicant': 6})
+check('tool sets', {r: len(tools.tools_for(r)) for r in tools.TOOLSETS} == {'screener': 1, 'tailor': 1, 'applicant': 7, 'answerer': 0, 'driver': 6})
+check('only the applicant has fill_page', 'fill_page' in [t.__name__ for t in tools.tools_for('applicant')]
+      and 'fill_page' not in [t.__name__ for t in tools.tools_for('driver')])
+ACT, DOM = config.script('cdp_act.py'), config.script('cdp_dom.py')
+BROWSER = tools.BROWSER_SCRIPTS
+rel = lambda p: os.path.relpath(p, config.REPO).replace(os.sep, '/')  # noqa: E731
+for cmd in ('python3 %s click --ref e1' % rel(ACT), 'python3 "%s" dropdown --ref e2 --value "A|B"' % ACT, 'python3 %s --json --answers' % rel(DOM),
+            'python %s type --ref e1 --value "a;b $(ls) `x` > f"' % rel(ACT)):
+    argv, why = tools.restricted_argv(cmd, BROWSER)
+    check('browser shell allows: ' + cmd, argv and why is None, why)
+argv, _ = tools.restricted_argv('python3 "%s" dropdown --ref e2 --value "A|B"' % ACT, BROWSER)
+check('quotes keep one argument together and the script is its real path', argv[2:] == ['dropdown', '--ref', 'e2', '--value', 'A|B'] and os.path.realpath(argv[1]) == os.path.realpath(ACT), argv)
+argv, why = tools.restricted_argv('python3 %s upload --ref e1 --file secr?ts/x.env' % rel(ACT), BROWSER)
+check('a glob is never expanded: there is no shell, the text goes to the script as it is', argv and argv[-1] == 'secr?ts/x.env', (argv, why))
+bypass = {
+    'an interpreter option that ends in the script name': "python3 '-cimport os#cdp_act.py'",
+    'an interpreter option before the script': 'python3 -c "print(1)" %s' % rel(ACT),
+    'another interpreter': 'bash %s click' % rel(ACT),
+    'another script': 'python3 scripts/tracking/record.py write APPLIED',
+    'a script of that name elsewhere': 'python3 /tmp/cdp_act.py click',
+    'a bare name that is not the script': 'python3 cdp_act.py click',
+    '; chaining': 'python3 %s click --ref e1; ls' % rel(ACT),
+    '&& chaining': 'python3 %s click --ref e1 && ls' % rel(ACT),
+    'a pipe': 'python3 %s click --ref e1 | cat' % rel(ACT),
+    'a redirect': 'python3 %s click --ref e1 > f' % rel(ACT),
+    'command substitution': 'python3 %s type --value $(ls)' % rel(ACT),
+    'an unclosed quote': 'python3 %s type --value "a' % rel(ACT),
+    'the secrets folder': 'python3 %s upload --file secrets/jobs.env' % rel(ACT),
+    'the secrets folder by a dotted path': 'python3 %s upload --file a/../secrets/jobs.env' % rel(ACT),
+    'the secrets folder after =': 'python3 %s upload --file=%s/jobs.env' % (rel(ACT), config.SECRETS_DIR),
+    'a key file': 'python3 %s upload --file ~/x/llm_keys.env' % rel(ACT),
+    'the home folder form of the secrets folder': 'python3 %s upload --file ~/job-apps/secrets/site_passwords.txt' % rel(ACT),
+}
+for what, cmd in bypass.items():
+    argv, why = tools.restricted_argv(cmd, BROWSER)
+    check('browser shell refuses ' + what, argv is None and why, (cmd, argv, why))
+check('the screener shell takes only pick', tools.restricted_argv('python3 scripts/resume/resume_variant.py pick --on-or-after "May 2028"', {'resume_variant.py': ('pick',)})[0]
+      and tools.restricted_argv('python3 scripts/resume/resume_variant.py write', {'resume_variant.py': ('pick',)})[0] is None
+      and tools.restricted_argv('python3 scripts/resume/resume_variant.py', {'resume_variant.py': ('pick',)})[0] is None)
+if shutil.which('bash'):
+    rs = tools.restricted_shell(BROWSER, 'x')
+    check('the restricted shell refuses a bad command without running anything', 'refused' in rs('ls; cat /etc/passwd') and 'refused' in rs('python3 -c "print(1)"'))
 print('SUMMARY %d/%d' % (sum(res), len(res)))
 sys.exit(0 if all(res) else 1)

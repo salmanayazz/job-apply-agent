@@ -28,7 +28,8 @@ task = roles.listing_task(row, '/tmp/run.jsonl', 'extra text')
 check('task text', 'Company: Acme' in task and 'Run log file: /tmp/run.jsonl' in task and task.endswith('extra text'))
 for r in roles.PROMPT_FILES:
     check('prompt file for %s exists' % r, len(roles.prompt_text(r)) > 200)
-check('tool sets differ', [len(roles.tools.tools_for(r)) for r in ('screener', 'tailor', 'applicant')] == [1, 1, 6])
+check('tool sets differ', [len(roles.tools.tools_for(r)) for r in ('screener', 'tailor', 'applicant')] == [1, 1, 7])
+check('helper tool sets', [len(roles.tools.tools_for(r)) for r in ('answerer', 'driver')] == [0, 6])
 
 r = roles.run_role('screener', task, model=TestModel(call_tools=[], custom_output_args={'decision': 'reject', 'reason': 'Master only', 'grad_window': ''}))
 check('screener typed output', r.ok and r.output.decision == 'reject' and r.output.reason == 'Master only', r)
@@ -74,6 +75,23 @@ def boom(messages, info):
 
 r = roles.run_role('screener', task, model=FunctionModel(boom))
 check('a model error is reported, not raised', not r.ok and 'endpoint down' in r.error, r)
-check('wall clock above the 15 minute budget', roles.LIMITS['applicant'][1] > 15 * 60 and roles.LIMITS['applicant'][0] == 250)
+def helper_output(role, args):
+    """The typed output of a helper role (they run inside fill_page, so no run log is written here)."""
+    try:
+        return roles.build_agent(role, model=TestModel(call_tools=[], custom_output_args=args)).run_sync(task).output
+    except Exception as e:
+        return e
+
+
+o = helper_output('answerer', {'answers': [{'ref': 'e1', 'action': 'set', 'value': 'x'}], 'problems': [{'label': 'Hours', 'kind': 'missing_fact'}]})
+check('answerer typed output', getattr(o, 'answers', [None])[0].ref == 'e1' and o.problems[0].kind == 'missing_fact', o)
+check('an answer action must be set, keep or skip', isinstance(helper_output('answerer', {'answers': [{'ref': 'e1', 'action': 'guess'}]}), Exception))
+o = helper_output('driver', {'results': [{'ref': 'e1', 'status': 'done'}]})
+check('driver typed output', getattr(o, 'results', [None])[0].status == 'done', o)
+check('helper limits per page', roles.LIMITS['answerer'] == (20, 150) and roles.LIMITS['driver'] == (40, 240))
+check('the applicant keeps the Settings context budget, helpers a smaller one',
+      roles.context_tokens('applicant') == roles.llm_settings.pipeline()['context_tokens'] and roles.context_tokens('driver') == roles.SUB_CONTEXT_TOKENS
+      and roles.context_tokens('driver') < roles.context_tokens('applicant'))
+check('wall clock above the 15 minute budget', roles.LIMITS['applicant'][1] > 15 * 60 and roles.LIMITS['applicant'][0] == 300)
 print('SUMMARY %d/%d' % (sum(res), len(res)))
 sys.exit(0 if all(res) else 1)
