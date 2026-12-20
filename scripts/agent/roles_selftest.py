@@ -90,6 +90,12 @@ check('answerer limits per page', roles.LIMITS['answerer'] == (20, 150) and set(
 check('the applicant keeps the Settings context budget; a role without tools gets no history processor',
       roles.context_tokens('applicant') == roles.llm_settings.pipeline()['context_tokens'] and roles.history_kwargs('answerer') == {}
       and 'capabilities' in roles.history_kwargs('applicant') and not hasattr(roles, 'SUB_CONTEXT_TOKENS'))
+_tl = roles.tools.tools_for('applicant')
+_o = roles.overhead_tokens('applicant', _tl)
+check('the overhead counts the prompt, the tool definitions and the output schema', _o > roles.history.text_tokens(roles.prompt_text('applicant')) + 500
+      and roles.overhead_tokens('applicant', []) < _o, _o)
+check('only the applicant keeps the newest decide_answers result', roles.tools.KEEP_LATEST == {'applicant': ('decide_answers',)})
+check('the applicant\'s shell output is limited by its window', roles.tools.tools_for('applicant', 20000)[0].__name__ == 'shell')
 check('wall clock above the 15 minute budget', roles.LIMITS['applicant'][1] > 15 * 60 and roles.LIMITS['applicant'][0] == 300)
 print('SUMMARY %d/%d' % (sum(res), len(res)))
 sys.exit(0 if all(res) else 1)

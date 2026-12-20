@@ -12,6 +12,7 @@ The applicant calls the answerer through its decide_answers tool (fill_page.py);
 """
 import asyncio
 import dataclasses
+import json
 import os
 import sys
 import time
@@ -107,18 +108,33 @@ def prompt_text(role):
 
 
 def context_tokens(role):
-    """The history budget of a role: the Settings value for the applicant, else the default."""
+    """The context window of a role's model as set in Settings (the applicant), else None for the default."""
     return llm_settings.pipeline()['context_tokens'] if role == 'applicant' else None
+
+
+def overhead_tokens(role, tool_list):
+    """Rough size of what every request carries besides the history: the instructions, the tool definitions and the
+    output schema."""
+    from pydantic_ai import Tool
+    n = history.text_tokens(prompt_text(role)) + history.text_tokens(json.dumps(OUTPUTS[role].model_json_schema()))
+    for f in tool_list:
+        d = Tool(f).tool_def
+        n += history.text_tokens(d.name + (d.description or '') + json.dumps(d.parameters_json_schema))
+    return n
 
 
 def history_kwargs(role='screener'):
     """Agent keyword arguments that install the history processor (history.py); none for a role without tools, whose
     context never grows."""
     from pydantic_ai.capabilities import ProcessHistory
-    if not tools.tools_for(role):
+    window = context_tokens(role)
+    tool_list = tools.tools_for(role, window)
+    if not tool_list:
         return {}
-    budget = context_tokens(role)
-    return {'capabilities': [ProcessHistory(history.make_processor(**({'token_budget': budget} if budget else {})))]}
+    opts = {'overhead_tokens': overhead_tokens(role, tool_list), 'keep_latest': tools.KEEP_LATEST.get(role, ())}
+    if window:
+        opts['window'] = window
+    return {'capabilities': [ProcessHistory(history.make_processor(**opts))]}
 
 
 def build_agent(role, model=None, settings=None, variant=''):
@@ -126,7 +142,7 @@ def build_agent(role, model=None, settings=None, variant=''):
     from pydantic_ai import Agent
     if model is None:
         model, settings = llm.model_for(role, variant)
-    return Agent(model, instructions=prompt_text(role), output_type=OUTPUTS[role], tools=tools.tools_for(role),
+    return Agent(model, instructions=prompt_text(role), output_type=OUTPUTS[role], tools=tools.tools_for(role, context_tokens(role)),
                  deps_type=fill_page.FillDeps, model_settings=settings or None, retries=2, **history_kwargs(role))
 
 

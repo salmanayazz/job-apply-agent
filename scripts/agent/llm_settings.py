@@ -39,6 +39,17 @@ HELPER_ROLES = ('answerer',)  # the applicant's helper: an empty field follows t
 RETRY_ROLES = ('applicant',) + HELPER_ROLES
 PROVIDERS = ('anthropic', 'openai', 'gemini', 'openai-compatible')
 EFFORTS = ('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
+# The efforts a provider accepts (a provider not listed accepts all); another effort is sent as the nearest one.
+ACCEPTED_EFFORTS = {'openai-compatible': ('low', 'medium', 'high')}
+
+
+def accepted_effort(provider, effort):
+    """The effort to send to a provider: the effort itself, or the nearest one it accepts."""
+    ok = ACCEPTED_EFFORTS.get(provider)
+    if effort == 'off' or not ok or effort in ok:
+        return effort
+    return min(ok, key=lambda e: abs(EFFORTS.index(e) - EFFORTS.index(effort)))
+
 PROVIDER_FIELDS = ('provider', 'base_url')
 ROLE_FIELDS = ('model', 'effort')
 KEY_NAME = 'LLM_API_KEY'
@@ -214,7 +225,7 @@ def _positive(field, v, lo, hi):
 
 def set_pipeline(**fields):
     """paused, digest_hour (local), timezone (IANA name, '' = the system's), preferences, poll (a dict of source id -> minutes),
-    context_tokens (how much conversation the applicant keeps before older steps are summarized)."""
+    context_tokens (the applicant model's context window; history.py sizes the history and tools.py the shell output from it)."""
     d = _saved()
     p = dict(d.get('pipeline') or {})
     for k, v in fields.items():

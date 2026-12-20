@@ -231,11 +231,12 @@ check('decide_answers reads the page without saving a snapshot', len(doms) == 1 
 lines = out.splitlines()
 check('the first line counts the fields to set', lines[0] == 'decide_answers: 6 fields to set', lines[:1])
 def has(out, label, *cmds):
-    """The comment line of a field, then its commands (each ends with the given tail) in order."""
+    """The echo line of a field, then its commands (each ends with the given tail) in order."""
     ls = out.splitlines()
-    if '# ' + label not in ls:
+    echo = 'echo ' + shlex.quote(label)
+    if echo not in ls:
         return False
-    after = ls[ls.index('# ' + label) + 1:][:len(cmds)]
+    after = ls[ls.index(echo) + 1:][:len(cmds)]
     return len(after) == len(cmds) and all(l.startswith('python3 ') and l.endswith(c) for l, c in zip(after, cmds))
 
 
@@ -245,13 +246,17 @@ check('a text field, a dropdown and a file get a label line and a ready command 
 check('a group row gives the option ref to check, not the group id', has(out, 'Authorized to work in Canada', 'cdp_act.py check --ref e10') and 'g:e10' not in out, out)
 check('a native select gets the exact option text, quoted', has(out, 'Province', "cdp_act.py select --ref e5 --value 'British Columbia'"), out)
 check('buttons that show no selected state are listed (they cannot be checked)', has(out, 'Open to relocation', 'cdp_act.py click --ref e20'), out)
-check('every command runs cdp_act.py by the path form the prompts use', all(l.startswith('python3 ') and 'cdp_act.py ' in l for l in lines if not l.startswith(('#', 'KEEP', 'decide', 'problems', '1.', '2.', '3.')))
+check('every command runs cdp_act.py by the path form the prompts use', all(l.startswith('python3 ') and 'cdp_act.py ' in l for l in lines if not l.startswith(('echo ', 'set -e', 'Run this', 'KEEP', 'decide', 'problems', '1.', '2.', '3.')))
       and fill_page.script_arg('cdp_act.py').endswith('cdp_act.py') and (fill_page.script_arg('cdp_act.py').startswith('~/') or os.path.isabs(fill_page.script_arg('cdp_act.py').strip("'"))), lines[:3])
 check('a skipped question is not listed', 'Nickname' not in out)
 check('KEEP, SKIP and shown counts follow the lines', 'KEEP 0, SKIP 1, already shown 0' in lines, out)
 check('the problems are numbered, an answer for a question not on the page is the answerer\'s error',
       "1. [missing_fact] 'Hours per week' - not in profile" in out and "2. [answerer error] 'Gone'" in out, out)
-check('the output stays short', len(lines) <= 20, len(lines))
+check('the output stays short', len(lines) <= 24, len(lines))
+check('the fields come as one block that stops at the first failure, with a timeout of 30 s a command',
+      lines[1].startswith('Run this block as printed in one shell call (timeout ') and lines[2] == 'set -e'
+      and 'timeout %d)' % (30 * sum(l.startswith('python3 ') for l in lines)) in lines[1], lines[:3])
+check('a label with an apostrophe or a # reads back whole from its echo line', shlex.split('echo ' + shlex.quote("Applicant's name # 2")) == ['echo', "Applicant's name # 2"])
 check('the answerer\'s request counts in the applicant\'s usage (2 navigator + 1 answerer)', r.requests == 3, r.requests)
 check('the answerer is run by run_answerer, with its own minimum time', hasattr(fill_page, 'run_answerer') and fill_page.MIN_ANSWERER_SECONDS == 20 and not hasattr(fill_page, 'run_helper'))
 logfile = os.path.join(tmp, 'run_logs', 'agent_logs', r.log)
@@ -274,7 +279,7 @@ out = rets[0] if rets else ''
 check('several picks of a select are one command each', has(out, 'Languages', 'select --ref e1 --value English', 'select --ref e1 --value French'), out)
 check('a checkbox group gets one check command per option', has(out, 'Skills', 'check --ref e20', 'check --ref e22'), out)
 check('a group with no option of that text is a problem, not a command', '[other] \'Years\' - no option reads "3+"' in out and 'e10' not in out, out)
-start = out.index('python3', out.index('# Why us'))
+start = out.index('python3', out.index("echo 'Why us'"))
 argv = shlex.split(out[start:out.index(' --clear', start) + len(' --clear')])
 check('a long text is shell-quoted so its newlines and quotes survive', argv[3:] == ['--ref', 'e5', '--value', essay, '--clear'], argv)
 
@@ -287,8 +292,8 @@ page.set('e10', 'Yes')
 page.set('e5', 'British Columbia')
 r, rets = run(page, answerer_of([]), [(None, *DECIDE)])
 out = rets[0] if rets else ''
-check('values already shown are not listed; only the buttons the page cannot show are', out.splitlines()[:2] == ['decide_answers: 1 fields to set', '# Open to relocation']
-      and 'click --ref e20' in out.splitlines()[2] and 'already shown 5' in out, out)
+check('values already shown are not listed; only the buttons the page cannot show are', out.splitlines()[:4] == ['decide_answers: 1 fields to set', out.splitlines()[1], 'set -e', "echo 'Open to relocation'"]
+      and 'click --ref e20' in out.splitlines()[4] and 'already shown 5' in out, out)
 
 # 4. check_answers after setting every field but one
 page = FakePage()

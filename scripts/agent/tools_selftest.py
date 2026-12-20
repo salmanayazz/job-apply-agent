@@ -4,6 +4,7 @@ import os
 import shutil
 import sys
 import tempfile
+os.environ['JOB_APPS_SCRATCH'] = tempfile.mkdtemp(prefix='tools_scratch_')  # saved long outputs go here
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # scripts/
 import config  # noqa: E402  (every scripts/ subfolder on sys.path, .env read)
 import tools  # noqa: E402
@@ -22,7 +23,21 @@ for cmd in ('sudo rm x', 'echo hi; shutdown now', 'dd if=/dev/zero of=x', 'rm -r
 for cmd in ('ls', 'cat .env.example', 'python3 scripts/resume/resume_variant.py pick', 'echo secretsauce', 'grep -r keys_secret x'):
     check('allows: ' + cmd, tools.guard(cmd) is None, tools.guard(cmd))
 t = tools.trim('a' * 20000, 1000)
-check('trim keeps head and tail', len(t) < 1100 and t.startswith('aaa') and t.endswith('aaa') and 'cut' in t)
+check('trim keeps head and tail', len(t) < 1400 and t.startswith('aaa') and t.endswith('aaa') and 'cut' in t)
+check('trim says where the full output is and how much was cut', 'full output in ' in t and '[19000 of 20000 characters cut; ' in t, t[:300])
+_path = t.split('full output in ')[1].split(']')[0]
+check('the full output is in that file, in the scratch folder', os.path.exists(_path) and len(open(_path, encoding='utf-8').read()) == 20000
+      and os.path.dirname(_path) == config.SCRATCH, _path)
+t1, t2 = tools.trim('x' * 5000, 100, 'stdout'), tools.trim('y' * 5000, 100, 'stderr')
+check('two outputs cut at once get different files, each named for its stream', 'full stdout in ' in t1 and 'full stderr in ' in t2
+      and t1.split('full stdout in ')[1].split(']')[0] != t2.split('full stderr in ')[1].split(']')[0])
+check('without save the cut note has no file', tools.trim('z' * 5000, 100, save=False).split('\n')[1] == '... [4900 of 5000 characters cut] ...')
+for _ in range(8):
+    tools.scratch_file('keep_', '.txt', keep=3)
+check('scratch_file keeps only the newest few files of its prefix', len([f for f in os.listdir(config.SCRATCH) if f.startswith('keep_')]) == 3)
+check('the output limit follows the window, at most 40000 characters', tools.output_limit(None) == 40000 and tools.output_limit(200000) == 40000
+      and tools.output_limit(50000) == 20000 and tools.output_limit(20000) == 8000 and tools.output_limit(1000) == 2000)
+check('shell output up to 40000 characters is not cut', len(tools.trim('b' * 39000)) == 39000)
 check('trim leaves short text', tools.trim('short') == 'short')
 if shutil.which('bash'):
     out = tools.shell('echo hello; echo oops >&2; exit 3')
@@ -91,6 +106,10 @@ check('the screener shell takes only pick', tools.restricted_argv('python3 scrip
       and tools.restricted_argv('python3 scripts/resume/resume_variant.py write', {'resume_variant.py': ('pick',)})[0] is None
       and tools.restricted_argv('python3 scripts/resume/resume_variant.py', {'resume_variant.py': ('pick',)})[0] is None)
 if shutil.which('bash'):
+    _before = len(os.listdir(config.SCRATCH))
+    check('the shell saves a long output and says where', 'full stdout in ' in tools.run_shell('head -c 3000 /dev/zero | tr "\\0" a', limit=100))
+    check('the restricted shell and the page runner write no file', 'full' not in tools.format_run(*tools.run(['bash', '-c', 'head -c 3000 /dev/zero | tr "\\0" a'], limit=100, save=False), save=False)
+          and len(os.listdir(config.SCRATCH)) == _before + 1)
     rs = tools.restricted_shell(BROWSER, 'x')
     check('the restricted shell refuses a bad command without running anything', 'refused' in rs('ls; cat /etc/passwd') and 'refused' in rs('python3 -c "print(1)"'))
 print('SUMMARY %d/%d' % (sum(res), len(res)))

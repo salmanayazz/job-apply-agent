@@ -28,7 +28,13 @@ def check(name, ok, detail=''):
 check('effort is passed through', llm.thinking_for('anthropic', 'high') == 'high' and llm.thinking_for('openai', 'xhigh') == 'xhigh'
       and llm.thinking_for('openai-compatible', 'minimal') == 'minimal')
 check('off turns thinking off', llm.thinking_for('gemini', 'off') is False)
-check('off leaves it out for compatible endpoints', llm.thinking_for('openai-compatible', 'off') is None)
+check('off leaves it out for compatible endpoints', llm.thinking_for('openai-compatible', 'off') is None
+      and llm.settings_for('openai-compatible', 'off') == {})
+check('each provider gets an effort it accepts: compatible endpoints low, medium or high, mapped to the nearest',
+      [s.accepted_effort('openai-compatible', e) for e in s.EFFORTS] == ['off', 'low', 'low', 'medium', 'high', 'high', 'high']
+      and s.accepted_effort('anthropic', 'max') == 'max')
+check('compatible effort goes in openai_reasoning_effort', llm.settings_for('openai-compatible', 'xhigh') == {'openai_reasoning_effort': 'high'}
+      and llm.settings_for('openai-compatible', 'minimal') == {'openai_reasoning_effort': 'low'} and llm.settings_for('anthropic', 'low') == {'thinking': 'low'})
 for prov, url, cls in (('anthropic', '', 'AnthropicModel'), ('openai', '', 'OpenAIChatModel'), ('gemini', '', 'GoogleModel'),
                        ('openai-compatible', 'http://localhost:8000/v1', 'OpenAIChatModel')):
     s.set_provider(provider=prov, base_url=url)
@@ -36,10 +42,48 @@ for prov, url, cls in (('anthropic', '', 'AnthropicModel'), ('openai', '', 'Open
     s.set_key('dummy-key')
     try:
         m, st = llm.model_for('tailor')
-        check('model for ' + prov, type(m).__name__ == cls and st.get('thinking') == 'low',
+        want = {'openai_reasoning_effort': 'low'} if prov == 'openai-compatible' else {'thinking': 'low'}
+        check('model for ' + prov, type(m).__name__ == cls and st == want,
               (type(m).__name__, st))
     except Exception as e:
         check('model for ' + prov, False, e)
+
+
+def wire_body(provider, base, name, effort):
+    """The JSON body the model sends over HTTP (a mock transport answers; no network)."""
+    import json
+    import importlib
+    import openai
+    # the httpx module the OpenAI SDK itself uses (its name differs between SDK versions)
+    httpx = importlib.import_module(next(c.__module__ for c in openai.DefaultAsyncHttpxClient.__mro__ if c.__module__.split('.')[0].startswith('httpx')).split('.')[0])
+    from openai import AsyncOpenAI
+    from pydantic_ai import Agent
+    from pydantic_ai.models.openai import OpenAIChatModel
+    from pydantic_ai.providers.openai import OpenAIProvider
+    bodies = []
+
+    def handler(request):
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={'id': 'x', 'object': 'chat.completion', 'created': 0, 'model': name, 'choices': [
+            {'index': 0, 'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': 'hi'}}],
+            'usage': {'prompt_tokens': 1, 'completion_tokens': 1, 'total_tokens': 2}})
+    client = AsyncOpenAI(base_url=base, api_key='k', http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    m = OpenAIChatModel(name, provider=OpenAIProvider(openai_client=client))
+    Agent(m, model_settings=llm.settings_for(provider, effort) or None).run_sync('hello')
+    return bodies[0]
+
+
+try:
+    for eff, want in (('high', 'high'), ('xhigh', 'high'), ('minimal', 'low')):
+        b = wire_body('openai-compatible', 'http://proxy.test/v1', 'claude-sonnet-5-5', eff)
+        check('claude model behind a gateway sends reasoning_effort ' + want + ' for ' + eff, b.get('reasoning_effort') == want, b)
+    b = wire_body('openai-compatible', 'http://proxy.test/v1', 'claude-sonnet-5-5', 'off')
+    check('off sends no reasoning_effort to a gateway', 'reasoning_effort' not in b, b)
+    b = wire_body('openai', 'http://proxy.test/v1', 'claude-sonnet-5-5', 'high')  # the unified `thinking` setting: dropped for this name
+    check('the unified thinking setting is dropped for a claude name (why settings_for exists)', 'reasoning_effort' not in b, b)
+except Exception as e:
+    check('wire test', False, '%s: %s' % (type(e).__name__, e))
+
 s.set_provider(provider='openai-compatible', base_url='')
 try:
     llm.model_for('tailor')
@@ -166,6 +210,6 @@ s.set_retry(model='')
 check('no retry model, no retry entry', 'applicant retry' not in llm.test_endpoint(lambda n, v='': {'tool_calling': True, 'image_input': True, 'error': ''})['roles'])
 s.set_retry(model='m3', effort='high')
 check('model_for takes the retry variant', llm.model_for('applicant', 'retry')[0].model_name == 'm3' and llm.model_for('applicant')[0].model_name == 'm2'
-      and llm.model_for('applicant', 'retry')[1] == {'thinking': 'high'}, llm.model_for('applicant', 'retry'))
+      and llm.model_for('applicant', 'retry')[1] == llm.settings_for(s.provider()['provider'], 'high'), llm.model_for('applicant', 'retry'))
 print('SUMMARY %d/%d' % (sum(res), len(res)))
 sys.exit(0 if all(res) else 1)

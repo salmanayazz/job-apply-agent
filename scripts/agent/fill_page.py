@@ -4,7 +4,8 @@
 decide_answers: read the page (cdp_dom.py --json --answers) and the options of dropdowns that list none; the answerer
 agent (prompts/answerer_prompt.md) decides every answer from the profile, resume, posting and page, with no browser; the
 documents on hand are applied by rule; answers the page already shows are dropped. It returns, for each field to set,
-the cdp_act.py commands that set it, ready to run (values shell-quoted), then counts and numbered problems, and keeps
+the cdp_act.py commands that set it, ready to run (values shell-quoted) as one shell block that names each field
+before its commands and stops at the first failure, then counts and numbered problems, and keeps
 the plan (every answer, with its label and type) for the page it was made for.
 check_answers: read the page again and compare it with that plan; no model. A page that no longer holds the planned
 fields is reported as changed, not compared.
@@ -32,6 +33,7 @@ import tools  # noqa: E402
 from answers import norm, same_answer  # noqa: E402  (the same matching cdp_act.py uses)
 from pydantic_ai import RunContext, UsageLimits  # noqa: E402
 
+COMMAND_SECONDS = 30    # time suggested per printed command
 MAX_LISTED = 12         # dropdowns whose options are read
 MAX_OPTIONS = 60        # options kept per dropdown
 MAX_POSTING = 12000     # characters of the posting given to the answerer
@@ -50,7 +52,7 @@ COUNT_LINE = re.compile(r'^options \((\d+)\)')
 
 def default_runner(argv, timeout=120):
     """Run a command without a shell: (stdout, stderr, exit code), with room for the inspector's JSON."""
-    return tools.run(argv, timeout, limit=JSON_LIMIT)
+    return tools.run(argv, timeout, limit=JSON_LIMIT, save=False)
 
 
 @dataclasses.dataclass
@@ -484,9 +486,9 @@ def commands(q, value):
 
 async def decide_answers(ctx: RunContext[FillDeps], graduation_date: str, resume_pdf: str, notes: str = '') -> str:
     """Read the form page that is open and have the answerer decide every answer from the profile, resume and saved
-    posting. Returns, for each field to set, a `# <label>` line and the cdp_act.py commands that set it, then the
-    counts of fields kept or skipped and numbered problems. It does not touch the page: you run each printed command
-    yourself, exactly as printed, then call check_answers.
+    posting. Returns a shell block that sets the fields (an `echo <label>` line, then the cdp_act.py commands, for each
+    field), with a suggested timeout, then the counts of fields kept or skipped and numbered problems. It does not
+    touch the page: you run the printed block yourself, exactly as printed, then call check_answers.
     graduation_date: the date chosen for this application (e.g. "May 2028"). resume_pdf: the path of the resume PDF to
     upload. notes: what the page shows or what went wrong (never what to answer; the answerer applies its own rules).
     Call it on each page that shows form fields, after simplify_autofill.py, and again if the page changed."""
@@ -516,7 +518,7 @@ async def _decide(ctx, graduation_date, resume_pdf, notes):
                  for a in plan.answers if a.action == 'set' and a.ref not in by_id]
     problems += ['[answerer error] %r - no answer given (ref %s)' % (q.get('label', ''), q['id'])
                  for q in page['questions'] if q.get('required') and q['id'] not in items]
-    blocks, shown = [], 0
+    blocks, shown = [], 0   # blocks: one [echo label, command, ...] per field
     for p, q, verdict in check([p for p in items.values() if p.action == 'set'], page):
         if verdict == OK:
             shown += 1
@@ -525,9 +527,13 @@ async def _decide(ctx, graduation_date, resume_pdf, notes):
         if problem:
             problems.append('[other] %r - %s' % (p.label, problem))
         elif cmds:
-            blocks += ['# %s%s' % (clip(p.label or q.get('label', ''), 60), ' (search)' if searched else '')] + cmds
+            blocks.append(['echo ' + shlex.quote(clip(p.label or q.get('label', ''), 60) + (' (search)' if searched else ''))] + cmds)
     keep, skip = (sum(p.action == k for p in items.values()) for k in ('keep', 'skip'))
-    out = ['decide_answers: %s' % ('%d fields to set' % sum(b.startswith('# ') for b in blocks) if blocks else 'nothing to set')] + blocks
+    out = ['decide_answers: %s' % ('%d fields to set' % len(blocks) if blocks else 'nothing to set')]
+    if blocks:
+        n = sum(len(b) - 1 for b in blocks)
+        out += ['Run this block as printed in one shell call (timeout %d); it stops at the first command that fails:' % min(900, COMMAND_SECONDS * n),
+                'set -e'] + [line for b in blocks for line in b]
     out.append('KEEP %d, SKIP %d, already shown %d' % (keep, skip, shown))
     if problems:
         out += ['problems:'] + ['%d. %s' % (i, p) for i, p in enumerate(problems, 1)]

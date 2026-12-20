@@ -145,7 +145,7 @@ dialog.huge{width:min(1100px,97vw);max-height:94vh;overflow:auto}
   <div class="card"><h4>Pipeline</h4>
     <div class="row"><label for="p-prefs">Preferences</label><textarea id="p-prefs" rows="4" placeholder="What to avoid or prefer, in your own words (the screener reads this)"></textarea></div>
     <div class="row"><label for="p-tz">Timezone</label><input id="p-tz" list="tz-list" placeholder="e.g. America/Vancouver" title="Decides what a day is: one company a day, the daily round, the digest"><datalist id="tz-list"></datalist><label for="p-digest" style="width:auto">Digest hour (local)</label><input id="p-digest" type="number" min="0" max="23"></div>
-    <div class="row"><label for="p-ctx">Applicant context (tokens)</label><input id="p-ctx" type="number" min="20000" max="1000000" step="10000" title="How much of its own conversation the applicant keeps before older steps are summarized. Larger keeps more, but very long contexts make small models less accurate."></div>
+    <div class="row"><label for="p-ctx">Applicant context (tokens)</label><input id="p-ctx" type="number" min="20000" max="1000000" step="10000" title="The applicant model's context window, in tokens. It sizes the history: old tool outputs are cut once it passes half the window, older steps are summarized at three quarters, and one command's output is limited to a tenth. Set it to what the model supports; a window larger than the model's overflows it."></div>
     <div class="row"><span id="p-state" class="pipe-state"></span><button id="p-toggle"></button></div>
   </div>
   <div id="st-msg"></div>
@@ -441,7 +441,7 @@ function providerCard(p){
       <span class="keyst ${p.key_set?'ok':'no'}">${p.key_set?'key set':'no key'}</span></div>
     <div class="row"><button data-act="test">Test</button><button data-act="reload" title="Reload the model list">Reload models</button></div>
     <div class="probe" id="models-msg"></div><div class="probe" id="probe-out"></div></div>`}
-const FOLLOW='(same as applicant)',isHelper=n=>(cfg.helper_roles||[]).includes(n);   // a helper left empty follows the applicant
+const EFFORT_TIP='Reasoning effort. Compatible endpoints get low, medium or high (others are mapped to the nearest). Set it to off for a model without reasoning.',FOLLOW='(same as applicant)',isHelper=n=>(cfg.helper_roles||[]).includes(n);   // a helper left empty follows the applicant
 function modelField(r,n){
   const help=isHelper(n);
   if(!models||!models.ok)return `<input data-f="model" value="${esc(r.model)}" placeholder="${help?FOLLOW:'model name'}">`;
@@ -453,12 +453,12 @@ function retryModelField(model){
   return `<select data-rf="model"><option value="">(none)</option>${list.map(m=>{const v=m.replace(/ \(not listed\)$/,'');return `<option value="${esc(v)}"${v===model?' selected':''}>${esc(m)}</option>`}).join('')}</select>`}
 function retryRow(rt){
   return `<div class="row" data-testid="retry-row"><span style="color:var(--mut);font-size:12px;white-space:nowrap">↳ Retry failures with</span>${retryModelField(rt.model)}
-    <select data-rf="effort" style="flex:0 0 100px" title="Retry effort">${opts(cfg.efforts,rt.effort)}</select>
+    <select data-rf="effort" style="flex:0 0 100px" title="${EFFORT_TIP}">${opts(cfg.efforts,rt.effort)}</select>
     <label class="opt" style="width:auto;white-space:nowrap"><input type="checkbox" data-rf="all"${rt.all?' checked':''}> retry every failure (not only model-caused)</label></div>`}
 function roleCard(n,r){
   return `<div class="card" data-role="${n}"><h4>${n}${isHelper(n)?` <span style="color:var(--mut);font-weight:normal;font-size:12px">the applicant's helper</span>`:''}</h4>
     <div class="row">${modelField(r,n)}
-      <select data-f="effort" style="flex:0 0 ${isHelper(n)?150:100}px" title="Effort">${isHelper(n)?`<option value=""${r.effort?'':' selected'}>${FOLLOW}</option>`:''}${opts(cfg.efforts,r.effort)}</select></div>${n==='applicant'?retryRow(cfg.retry):''}</div>`}
+      <select data-f="effort" style="flex:0 0 ${isHelper(n)?150:100}px" title="${EFFORT_TIP}">${isHelper(n)?`<option value=""${r.effort?'':' selected'}>${FOLLOW}</option>`:''}${opts(cfg.efforts,r.effort)}</select></div>${n==='applicant'?retryRow(cfg.retry):''}</div>`}
 async function loadModels(){
   const box=$('models-msg');if(box)box.textContent='Loading models...';
   try{models=await api('/api/settings/models')}catch(err){models={ok:false,models:[],error:err.message}}

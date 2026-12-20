@@ -12,7 +12,9 @@ model_for(role) reads data/llm_settings.json (llm_settings.py) and the key from 
 provider is shared by all roles; each role has its own model and effort. Providers:
 anthropic, openai, gemini, and openai-compatible (any base_url: vLLM, Ollama, a gateway). The effort is passed to Pydantic
 AI as its `thinking` setting, which it translates for each provider. Effort 'off' turns thinking off, except for
-openai-compatible endpoints, where the setting is left out because some reject it.
+openai-compatible endpoints, where the setting is left out because some reject it. Pydantic AI only sends `thinking`
+to model names it knows can reason, so for compatible endpoints the effort is sent directly as reasoning_effort
+(low, medium or high; llm_settings.ACCEPTED_EFFORTS maps the others).
 """
 import json
 import os
@@ -31,6 +33,14 @@ def thinking_for(provider, effort):
     if effort == 'off':
         return None if provider == 'openai-compatible' else False
     return effort
+
+
+def settings_for(provider, effort):
+    """The model settings that carry an effort to the provider."""
+    if provider == 'openai-compatible':
+        return {} if effort == 'off' else {'openai_reasoning_effort': llm_settings.accepted_effort(provider, effort)}
+    t = thinking_for(provider, effort)
+    return {} if t is None else {'thinking': t}
 
 
 def build_model(pv, r):
@@ -59,11 +69,7 @@ def build_model(pv, r):
 def model_for(role, variant=''):
     """(model, model_settings dict) for a role. variant 'retry' (applicant) gives the retry model."""
     pv, r = llm_settings.provider(), llm_settings.role(role, variant)
-    settings = {}
-    t = thinking_for(pv['provider'], r['effort'])
-    if t is not None:
-        settings['thinking'] = t
-    return build_model(pv, r), settings
+    return build_model(pv, r), settings_for(pv['provider'], r['effort'])
 
 
 def _png(w=32, h=32, rgb=(255, 0, 0)):
