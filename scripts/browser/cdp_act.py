@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Drive the agent browser (the patched Firefox that browser.py's daemon runs; Playwright API).
-No VNC and no screen coordinates: elements are found in the DOM of every frame (cross-origin iframes and
-open shadow roots included) and clicked with real browser input after Playwright's visible/stable/enabled checks.
+Elements are found in the DOM of every frame (cross-origin iframes and open shadow roots included) and clicked with
+real browser input after Playwright's visible/stable/enabled checks. Coordinates (`click --xy`, `look`, `at`) are
+viewport CSS pixels, input goes through the browser itself (no desktop tools).
 
 Every command acts on the active tab unless --tab N is given (N = index from `tabs`, or the tab id). The active
 tab is the newest one (including a tab a page opened) or the one last activated.
@@ -35,6 +36,12 @@ tab is the newest one (including a tab a page opened) or the one last activated.
                                                               --value accepts alternatives: "British Columbia|BC". On failure it prints the options it saw.
   cookies --clear DOMAIN                 delete that site's cookies (fixes a redirect loop from stale sign-in state)
   shot   [PATH] [--full]                 save a PNG screenshot (default <scratch>/shot.png)
+  look   [PATH]                          viewport screenshot in CSS pixels (the pixels `click --xy` takes); prints JSON
+                                         {path, url, x, y (scroll), w, h, dpr, tab}
+  at     --xy X Y                        what is at that viewport point (tag, type, role, text, frame, href) as JSON
+  focus                                  the focused element (tag, type, label, editable) as JSON
+  type-text --value V                    type at the focused element with the keyboard (no ref needed)
+  has-link URL                           exit 0 when a frame of the page links to exactly URL, else 1
   wait   [--text T] [--sel CSS] [--seconds N] [--timeout 15]
   jobright-check                         on a Jobright listing tab: prints APPLY_BUTTON (not applied yet) or NO_APPLY_BUTTON (Jobright already counts it as applied)
   jobright-applied                       after an APPLIED record: on the Jobright listing tab, press "Apply with autofill" (which opens
@@ -1087,6 +1094,70 @@ def cmd_shot(sess, args):
     print('saved %s (%d bytes)' % (path, os.path.getsize(path)))
 
 
+LOOK_JS = """() => ({url: location.href, x: Math.round(scrollX), y: Math.round(scrollY), w: innerWidth, h: innerHeight,
+  dpr: devicePixelRatio})"""
+# What sits at a viewport point, and whether it looks like a control that moves the form on (Next, Submit, Apply ...).
+AT_JS = r"""([x, y]) => { const n = s => (s || '').replace(/\s+/g, ' ').trim();
+  let e = document.elementFromPoint(x, y);
+  if (!e) return {tag: '', text: '', frame: ''};
+  const frame = e.tagName === 'IFRAME' ? (e.src || '(iframe)') : '';
+  const c = e.closest('button,a,[role=button],input,select,textarea,label,[role=option],[role=radio],[role=checkbox]') || e;
+  const text = n(c.innerText || c.value || c.getAttribute('aria-label') || c.title || '').slice(0, 120);
+  return {tag: c.tagName.toLowerCase(), type: (c.getAttribute('type') || '').toLowerCase(), role: c.getAttribute('role') || '',
+          text, frame, href: c.href || ''}; }"""
+FOCUSED_JS = r"""() => { const n = s => (s || '').replace(/\s+/g, ' ').trim(); let e = document.activeElement; let depth = 0;
+  while (e && e.tagName === 'IFRAME' && depth < 1) { try { e = e.contentDocument.activeElement; } catch (x) { return {tag: 'iframe', label: '(inside a frame from another site)'}; } depth++; }
+  if (!e || e === document.body) return {tag: '', label: ''};
+  const lab = (e.labels && e.labels[0] ? e.labels[0].innerText : '') || e.getAttribute('aria-label') || e.placeholder || e.name || '';
+  return {tag: e.tagName.toLowerCase(), type: (e.getAttribute('type') || '').toLowerCase(), label: n(lab).slice(0, 120),
+          editable: !!(e.isContentEditable || /^(input|textarea)$/i.test(e.tagName))}; }"""
+HAS_LINK_JS = """(u) => [...document.querySelectorAll('a[href],area[href],form[action]')].some(a => (a.href || a.action) === u)"""
+
+
+def cmd_look(sess, args):
+    """A viewport screenshot in CSS pixels (the same pixels `click --xy` takes) and what it was taken of, as JSON."""
+    t, p = page_of(sess, args)
+    path = args.path or os.path.join(config.SCRATCH, 'look.png')
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    p.screenshot(path=path, scale='css', timeout=20000)
+    meta = p.evaluate(LOOK_JS)
+    print(json.dumps(dict(meta, path=path, tab=t['id'])))
+
+
+def cmd_at(sess, args):
+    """What is at viewport point x, y (top frame; a point inside an iframe names the frame), as JSON."""
+    t, p = page_of(sess, args)
+    print(json.dumps(p.evaluate(AT_JS, list(args.xy))))
+
+
+def cmd_focus(sess, args):
+    """The focused element (label, tag, whether it takes text), as JSON."""
+    t, p = page_of(sess, args)
+    print(json.dumps(p.evaluate(FOCUSED_JS)))
+
+
+def cmd_type_text(sess, args):
+    """Type text at the focused element with the keyboard (for controls no ref reaches). The text is never echoed."""
+    t, p = page_of(sess, args)
+    p.keyboard.type(args.value, delay=30)
+    print('typed %d characters at the focus' % len(args.value))
+    print(browser.state_line(p))
+
+
+def cmd_has_link(sess, args):
+    """Exit 0 when some frame of the page links to exactly that URL (a link, image map or form target), else 1."""
+    t, p = page_of(sess, args)
+    for fr in p.frames:
+        try:
+            if fr.evaluate(HAS_LINK_JS, args.url):
+                print('linked')
+                return 0
+        except browser.PWError:
+            continue
+    print('not linked')
+    return 1
+
+
 def cmd_wait(sess, args):
     t, p = page_of(sess, args)
     if args.seconds is not None and not args.text and not args.sel:
@@ -1289,6 +1360,11 @@ def parser():
     p = sub.add_parser('dropdown', parents=[target]); p.add_argument('--value'); p.add_argument('--list', action='store_true', help='only open the list and print its options'); p.add_argument('--json', action='store_true', help='with --list: print the options as one JSON line'); p.set_defaults(fn=cmd_dropdown)
     p = sub.add_parser('cookies', parents=[common]); p.add_argument('--clear', dest='site', required=True, metavar='DOMAIN'); p.set_defaults(fn=cmd_cookies)
     p = sub.add_parser('shot', parents=[common]); p.add_argument('path', nargs='?'); p.add_argument('--full', action='store_true'); p.set_defaults(fn=cmd_shot)
+    p = sub.add_parser('look', parents=[common]); p.add_argument('path', nargs='?'); p.set_defaults(fn=cmd_look)
+    p = sub.add_parser('at', parents=[common]); p.add_argument('--xy', type=int, nargs=2, required=True); p.set_defaults(fn=cmd_at)
+    sub.add_parser('focus', parents=[common]).set_defaults(fn=cmd_focus)
+    p = sub.add_parser('type-text', parents=[common]); p.add_argument('--value', required=True); p.set_defaults(fn=cmd_type_text)
+    p = sub.add_parser('has-link', parents=[common]); p.add_argument('url'); p.set_defaults(fn=cmd_has_link)
     p = sub.add_parser('wait', parents=[common]); p.add_argument('--text'); p.add_argument('--sel')
     p.add_argument('--seconds', type=float); p.add_argument('--timeout', type=float, default=15); p.set_defaults(fn=cmd_wait)
     p = sub.add_parser('jobright-applied', parents=[common]); p.set_defaults(fn=cmd_jobright_applied)
@@ -1296,7 +1372,7 @@ def parser():
     return ap
 
 
-GUARDED = ('click', 'type', 'check', 'select', 'dropdown', 'upload', 'key')
+GUARDED = ('click', 'type', 'check', 'select', 'dropdown', 'upload', 'key', 'type-text')
 SIG_JS = """() => { const f = [...document.querySelectorAll('input,select,textarea')];
   return [location.href, document.body ? document.body.innerText.length : 0, f.map((x, i) => (x.checked || x.value) ? i : '').join(','),
           document.querySelectorAll('[aria-checked=true],[aria-pressed=true],[aria-selected=true],[aria-expanded=true]').length].join('|'); }"""
@@ -1337,7 +1413,7 @@ def run(sess, argv):
     args = parser().parse_args(argv)
     entry = repeat_warning(sess, argv, args, page_sig(sess, args)) if args.cmd in GUARDED else None
     try:
-        args.fn(sess, args)
+        code = args.fn(sess, args)
     except browser.PWError as e:
         print('ERROR: %s' % short(e))
         return 1
@@ -1355,7 +1431,7 @@ def run(sess, argv):
                 HANDLES.pop().dispose()
             except Exception:
                 pass
-    return 0
+    return code or 0
 
 
 def main():

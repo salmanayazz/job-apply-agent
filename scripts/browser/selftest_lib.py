@@ -148,7 +148,7 @@ class Harness:
         self.own = os.environ.get('SELFTEST_AGENT_BROWSER') != '1'
         if self.own:
             for k, v in (('JOB_APPS_BROWSER', 'selftest-%d' % os.getpid()), ('JOB_APPS_PROFILE', os.path.join(self.tmp, 'profile')),
-                         ('JOB_APPS_HEADLESS', '1'), ('JOB_APPS_HUMANIZE', os.environ.get('SELFTEST_HUMANIZE', '0'))):  # SELFTEST_HUMANIZE=1.5 walks the pointer, to look at motion
+                         ('JOB_APPS_HEADLESS', '1'), ('JOB_APPS_ALLOW_LOCAL', '1'), ('JOB_APPS_HUMANIZE', os.environ.get('SELFTEST_HUMANIZE', '0'))):  # SELFTEST_HUMANIZE=1.5 walks the pointer, to look at motion
                 self.env[k] = v
                 os.environ[k] = v
         import browser

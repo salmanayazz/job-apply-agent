@@ -169,6 +169,24 @@ try:
     T.open('<title>ALERTS</title><script>setTimeout(() => alert("hi"), 200)</script>')
     rc, out = tab.act('tabs')
     T.check('a dialog opened between commands is answered and reported', rc == 0 and 'DIALOG (opened between commands)' in out and 'ALERTS' in out, out)
+    # look / at / focus / type-text / has-link: the screenshot-and-position commands, all in page CSS pixels.
+    lk = T.open('<title>LOOK</title><body style="margin:0"><input id=pos style="position:absolute;left:100px;top:50px;width:200px;height:30px">'
+                '<a href="https://example.com/next">next page</a></body>')
+    shot = os.path.join(tmpd, 'look.png')
+    rc, out = lk.act('look', shot)
+    info = json.loads(out.strip().splitlines()[-1]) if rc == 0 else {}
+    T.check('look saves a viewport PNG and prints its CSS size and scroll',
+            rc == 0 and os.path.getsize(shot) > 0 and info.get('w', 0) > 300 and info.get('y') == 0 and info.get('path') == shot, out)
+    rc, out = lk.act('at', '--xy', '150', '60')
+    T.check('at names the element under a point', rc == 0 and '"tag": "input"' in out.replace("'", '"'), out)
+    lk.js("(document.getElementById('pos').focus(), 1)")
+    rc, out = lk.act('type-text', '--value', 'hello')
+    T.check('type-text types at the focus', lk.js("document.getElementById('pos').value") == 'hello', out)
+    rc, out = lk.act('focus')
+    T.check('focus reports the focused field', rc == 0 and 'input' in out, out)
+    rc, out = lk.act('has-link', 'https://example.com/next')
+    rc2, out2 = lk.act('has-link', 'https://example.com/other')
+    T.check('has-link: 0 for a link on the page, 1 otherwise', rc == 0 and rc2 == 1, (out, out2))
     # reload: the way out of a hung page. A served page (not set content) so the reload loads it again.
     from selftest_lib import Server
     srv = Server({'/form': '<title>RELOADME</title><label for=r1>Nickname</label><input id=r1>'})

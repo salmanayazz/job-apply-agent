@@ -26,6 +26,9 @@ window at all; the selftests), JOB_APPS_HUMANIZE (seconds a pointer movement may
 JOB_APPS_DAEMON_MAX_RSS_MB (default 1500; 0 = off). The daemon restarts itself (and Firefox) between commands
 when its memory passes that limit, and the next command says so.
 
+Pages never reach this machine or the private network: requests to localhost, private and link-local addresses are
+refused (PRIVATE_URL; JOB_APPS_ALLOW_LOCAL=1 turns that off, which the selftests' own browsers do).
+
 Setup (once): see README.md (uv venv job-apps/.venv + invisible-playwright), then `browser.py setup`, which
 downloads the Firefox engine and puts the Simplify add-on into the profile. Plain `python3 script.py` works:
 this module adds the venv's site-packages to sys.path when invisible_playwright is not importable otherwise.
@@ -39,6 +42,7 @@ import importlib
 import io
 import json
 import os
+import re
 import select
 import signal
 import socket
@@ -101,6 +105,14 @@ PREFS = {
     'extensions.autoDisableScopes': 0,
     'extensions.enabledScopes': 15,
 }
+# Requests to this machine and the private network (the review UI, the router, other LAN hosts, link-local metadata
+# addresses) are refused for every page and frame, so a page the agent opens cannot reach them. IPv6 literals are
+# refused as a whole: job sites never use them. JOB_APPS_ALLOW_LOCAL=1 turns this off (the selftests serve pages
+# from 127.0.0.1).
+PRIVATE_URL = re.compile(r'^[a-z][a-z0-9+.-]*://([^/@]*@)?(\[[^\]]*\]|localhost|[^/:?#]*\.localhost|0\.0\.0\.0|127\.\d+\.\d+\.\d+|'
+                         r'10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|169\.254\.\d+\.\d+|'
+                         r'100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+)\.?(:\d+)?([/?#]|$)', re.I)
+ALLOW_LOCAL = os.environ.get('JOB_APPS_ALLOW_LOCAL') == '1'
 
 
 def short(e):
@@ -177,6 +189,8 @@ class Session:
             pin={'screen.width': w, 'screen.height': h})
         self.ctx = self.ip.__enter__()
         trim_playwright_tasks(self.ctx)
+        if not ALLOW_LOCAL:
+            self.ctx.route(PRIVATE_URL, lambda route: route.abort('blockedbyclient'))
         self.closed = False
         self.in_command = False
         self.pending = []   # dialogs answered while no command was running
