@@ -43,7 +43,7 @@ rc, out = run('reapply.py', 'pending')
 check('pending prints a queue row with source reapply and country from the location', '\tCANADA\tTenstorrent\t' in out and '\treapply\t' in out
       and 'pending=1' in out, out)
 rc, out = run('screen_queue.py', 'next', '--queue', Q, '--since', '2000-01-01T00:00:00Z')
-check('next returns the reapply listing first despite its older record', out.startswith('0\tCANADA\tTenstorrent'), out)
+check('next returns the reapply listing first despite its older record', out.startswith('ROW\t0\tCANADA\tTenstorrent'), out)
 rc, out = run('screen_queue.py', 'screen', '--queue', Q, '--dry-run')
 check('screen never screens a reapply row', 'reapply requested by the owner' in out, out)
 rc, out = run('reapply.py', 'cancel', '--url-key', U)

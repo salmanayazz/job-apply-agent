@@ -135,12 +135,7 @@ def from_jobright(url):
     jr, page = screen_queue.fetch_jobright(url)
     if not jr:
         raise Err('Jobright returned no listing data for %s (removed, or rate limited: try again in a minute)' % url[:100])
-    co = {}
-    m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', page or '', re.S)
-    try:
-        co = json.loads(m.group(1))['props']['pageProps']['dataSource'].get('companyResult') or {}
-    except Exception:
-        pass
+    co = screen_queue.jobright_company(page)
     q = jr.get('qualifications') or {}
     company, role = co.get('companyName') or '', jr.get('jobTitle') or ''
     location = jr.get('jobLocation') or ', '.join(jr.get('jobLocations') or [])
