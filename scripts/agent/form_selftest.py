@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Self-test for fill_page.py: decide_answers (an answerer decides; the lines the navigator sets) and check_answers (plain
+"""Self-test for form.py: decide_answers (an answerer decides; the lines the navigator sets) and check_answers (plain
 code compares the page with that plan). The page and the answerer are fakes (a fake runner that prints what
 cdp_dom.py --json and cdp_act.py dropdown --list --json print, and a FunctionModel): no network, no browser."""
 import json
@@ -7,14 +7,14 @@ import os
 import shlex
 import sys
 import tempfile
-tmp = tempfile.mkdtemp(prefix='fill_page_test_')
+tmp = tempfile.mkdtemp(prefix='form_test_')
 os.environ['JOB_APPS_RUN_LOGS'] = tmp + '/run_logs'
 os.environ['JOB_APPS_DATA_DIR'] = tmp + '/data'
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # scripts/
 import config  # noqa: E402  (every scripts/ subfolder on sys.path, .env read)
 try:
-    import roles  # noqa: E402
-    import fill_page  # noqa: E402
+    import agents  # noqa: E402
+    import form  # noqa: E402
 except ImportError:
     print('SKIP pydantic-ai is not installed')
     sys.exit(0)
@@ -171,7 +171,7 @@ def run(page, answerer, steps, seconds=None):
             return ModelResponse(parts=[ToolCallPart(tool, args)])
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {'status': 'APPLIED', 'reason': 'x'})])
     row = dict(company='Acme', title='Intern', location='Toronto', country='CANADA', url='https://x.test/j/1')
-    r = roles.run_role('applicant', roles.listing_task(row, '/tmp/run.jsonl'), model=FunctionModel(navigator), seconds=seconds, row=row,
+    r = agents.run_role('applicant', agents.listing_task(row, '/tmp/run.jsonl'), model=FunctionModel(navigator), seconds=seconds, row=row,
                        helpers={'answerer': FunctionModel(answerer)}, runner=page.runner)
     return r, returns
 
@@ -247,7 +247,7 @@ check('a group row gives the option ref to check, not the group id', has(out, 'A
 check('a native select gets the exact option text, quoted', has(out, 'Province', "cdp_act.py select --ref e5 --value 'British Columbia'"), out)
 check('buttons that show no selected state are listed (they cannot be checked)', has(out, 'Open to relocation', 'cdp_act.py click --ref e20'), out)
 check('every command runs cdp_act.py by the path form the prompts use', all(l.startswith('python3 ') and 'cdp_act.py ' in l for l in lines if not l.startswith(('echo ', 'set -e', 'Run this', 'KEEP', 'decide', 'problems', '1.', '2.', '3.')))
-      and fill_page.script_arg('cdp_act.py').endswith('cdp_act.py') and (fill_page.script_arg('cdp_act.py').startswith('~/') or os.path.isabs(fill_page.script_arg('cdp_act.py').strip("'"))), lines[:3])
+      and form.script_arg('cdp_act.py').endswith('cdp_act.py') and (form.script_arg('cdp_act.py').startswith('~/') or os.path.isabs(form.script_arg('cdp_act.py').strip("'"))), lines[:3])
 check('a skipped question is not listed', 'Nickname' not in out)
 check('KEEP, SKIP and shown counts follow the lines', 'KEEP 0, SKIP 1, already shown 0' in lines, out)
 check('the problems are numbered, an answer for a question not on the page is the answerer\'s error',
@@ -258,7 +258,7 @@ check('the fields come as one block that stops at the first failure, with a time
       and 'timeout %d)' % (30 * sum(l.startswith('python3 ') for l in lines)) in lines[1], lines[:3])
 check('a label with an apostrophe or a # reads back whole from its echo line', shlex.split('echo ' + shlex.quote("Applicant's name # 2")) == ['echo', "Applicant's name # 2"])
 check('the answerer\'s request counts in the applicant\'s usage (2 navigator + 1 answerer)', r.requests == 3, r.requests)
-check('the answerer is run by run_answerer, with its own minimum time', hasattr(fill_page, 'run_answerer') and fill_page.MIN_ANSWERER_SECONDS == 20 and not hasattr(fill_page, 'run_helper'))
+check('the answerer is run by run_answerer, with its own minimum time', hasattr(form, 'run_answerer') and form.MIN_ANSWERER_SECONDS == 20 and not hasattr(form, 'run_helper'))
 logfile = os.path.join(tmp, 'run_logs', 'agent_logs', r.log)
 events = open(logfile + '.jsonl', encoding='utf-8').read() if os.path.exists(logfile + '.jsonl') else ''
 check('the run log holds the answerer\'s steps tagged', '[answerer]' in events and '[driver]' not in events, events[:300])
@@ -348,8 +348,8 @@ check('a label match of another type is not the same question', 'wanted "604-555
 # 4. comparing values
 Q = lambda **k: dict(dict(ref='e9', id='e9', label='x', type='text', filled=True, value=''), **k)  # noqa: E731
 YN = lambda a, b: [opt('e1', 'Yes', a), opt('e2', 'No', b)]  # noqa: E731
-j = fill_page.judge
-OK, BAD, UNK = fill_page.OK, fill_page.MISMATCH, fill_page.UNVERIFIED
+j = form.judge
+OK, BAD, UNK = form.OK, form.MISMATCH, form.UNVERIFIED
 check('case and spacing are ignored', j('  John  SMITH', Q(value='john smith')) == OK)
 check('a shown value may contain the pick as whole words, not as part of another word',
       j('Canada', Q(type='dropdown', value='Canada (CA)')) == OK and j('No', Q(type='dropdown', value='None of the above')) == BAD
@@ -378,9 +378,9 @@ check('an empty wanted value means the field must be empty', j('', Q(value='', f
 check('a file slot shows the file name', j('/a/b/resume.pdf', Q(type='file', value='Resume.pdf Remove')) == OK and j('/a/b/resume.pdf', Q(type='file', value='')) == BAD
       and j('/a/b/resume.pdf', Q(type='file', value='old_cv.pdf')) == BAD)
 check('option lines of the text form are read, other lines are not',
-      fill_page.parse_options('dropdown x\noptions (3): [\'a\']\n  e4 | Canada\n  f2:e5 | Other, please say\n  e4 | Canada\nthe list is left open: pick one')
+      form.parse_options('dropdown x\noptions (3): [\'a\']\n  e4 | Canada\n  f2:e5 | Other, please say\n  e4 | Canada\nthe list is left open: pick one')
       == ([{'ref': 'e4', 'text': 'Canada'}, {'ref': 'f2:e5', 'text': 'Other, please say'}], 3, True))
-check('the JSON form is read', fill_page.parse_options('x\n{"n": 70, "options": [{"ref": "e1", "text": "A"}], "left_open": false}\n-> u')
+check('the JSON form is read', form.parse_options('x\n{"n": 70, "options": [{"ref": "e1", "text": "A"}], "left_open": false}\n-> u')
       == ([{'ref': 'e1', 'text': 'A'}], 70, False))
 
 
@@ -425,10 +425,10 @@ check('a required question with no answer entry is an answerer error with its re
 click = [c for c in page.commands if os.path.basename(c[1]) == 'cdp_act.py' and 'click' in c]
 check('a list opened inside a popup is closed by clicking its trigger, not by Escape',
       len(click) == 1 and click[0][click[0].index('--ref') + 1] == 'e2' and not [c for c in page.commands if 'Escape' in c], page.commands)
-many = fill_page.prepare({'questions': [question('e1', 'Country', 'select', options=[opt('', 'C%d' % i, i == 70) for i in range(80)])]})['questions'][0]
+many = form.prepare({'questions': [question('e1', 'Country', 'select', options=[opt('', 'C%d' % i, i == 70) for i in range(80)])]})['questions'][0]
 check('a native select with many options keeps the first MAX_OPTIONS and the chosen one, and says so',
-      len(many['options']) == fill_page.MAX_OPTIONS + 1 and many['options'][-1]['text'] == 'C70' and '80 options, first 60 shown' in many['options_note'], many.get('options_note'))
-check('a short select is left whole', 'options_note' not in fill_page.prepare({'questions': [question('e1', 'P', 'select', options=[opt('', 'A')])]})['questions'][0])
+      len(many['options']) == form.MAX_OPTIONS + 1 and many['options'][-1]['text'] == 'C70' and '80 options, first 60 shown' in many['options_note'], many.get('options_note'))
+check('a short select is left whole', 'options_note' not in form.prepare({'questions': [question('e1', 'P', 'select', options=[opt('', 'A')])]})['questions'][0])
 
 # 6d. a page that breaks the tools (an option with no text that is chosen)
 page = FakePage()
@@ -454,18 +454,18 @@ check('a failing answerer is reported to the applicant', rets[0].startswith('dec
 page = FakePage()
 r, rets = run(page, answerer_of([]), [(None, *DECIDE)], seconds=100)
 check('with too little time left the answerer is not run', rets[0].startswith('decide_answers FAILED') and 'out of time' in rets[0], rets)
-old = roles.LIMITS['applicant']
-roles.LIMITS['applicant'] = (4, 2700)
+old = agents.LIMITS['applicant']
+agents.LIMITS['applicant'] = (4, 2700)
 page = FakePage()
 log = []
 r, rets = run(page, answerer_of(log), [(None, *DECIDE)])
-roles.LIMITS['applicant'] = old
+agents.LIMITS['applicant'] = old
 check('the answerer never uses more requests than the applicant has left', 'out of model requests' in rets[0] and not log and r.ok, (r.requests, rets))
-check('the answerer\'s time cap is its own limit', roles.LIMITS['answerer'][1] == 150 and fill_page.RESERVE_SECONDS == 90)
+check('the answerer\'s time cap is its own limit', agents.LIMITS['answerer'][1] == 150 and form.RESERVE_SECONDS == 90)
 
 # 8. a required transcript slot: the transcript path is on hand, a wrong file there is replaced, and a skip is overridden
 import portfolio  # noqa: E402
-tdir = tempfile.mkdtemp(prefix='fill_page_docs_')
+tdir = tempfile.mkdtemp(prefix='form_docs_')
 portfolio.DOCUMENTS['transcript'] = (os.path.join(tdir, 'transcript_x.pdf'), portfolio.DOCUMENTS['transcript'][1])
 open(portfolio.DOCUMENTS['transcript'][0], 'w').write('SECRET-TRANSCRIPT-CONTENT')
 tpath = portfolio.DOCUMENTS['transcript'][0]

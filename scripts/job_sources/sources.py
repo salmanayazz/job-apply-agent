@@ -7,9 +7,8 @@
   sources.py set ID on|off      turn one on or off
   sources.py json               every source as JSON (what the UI shows)
 
-A source that is off is not run by collect.py (the one script a run uses to read the sources), which also deletes its
-old output file, and build_queue.py and screen_queue.py drop its rows, so a stale file cannot bring it back. Sources are on unless turned off. Kept in data/sources.json ({id: true|false});
-ids not in SOURCES are ignored.
+A source that is off is not run by collect.py, and listing_filter.py drops its rows. Sources are on unless turned
+off. Kept in data/sources.json ({id: true|false}); ids not in SOURCES are ignored.
 """
 import json
 import os
@@ -21,13 +20,13 @@ import jsonfile  # noqa: E402
 DATA = os.environ.get('JOB_APPS_DATA_DIR') or config.DATA_DIR
 PATH = os.path.join(DATA, 'sources.json')
 
-# id -> (name, description). The ids are the "source" column of queue.tsv (build_queue.py).
+# id -> (name, description). The ids are the "source" field of a pipeline listing (listing_filter.py).
 SOURCES = {
     'simplify': ('Simplify README', 'SimplifyJobs internship list on GitHub (simplify_parse.py)'),
     'simplify-issue': ('Simplify issues', "New listings submitted as issues on Simplify's repo, before they are merged (simplify_issues.py)"),
     'jobright-ca': ('Jobright Canada', 'Jobright SWE intern list, Canada (jobright_parse.py ca)'),
     'jobright-us': ('Jobright US', 'Jobright SWE intern list, US, plus its GitHub list when the page is full (jobright_parse.py us)'),
-    'discord': ('Discord', "The owner's Discord job channels (discord_parse.py --browser)"),
+    'discord': ('Discord', "The owner's Discord job channels (discord_parse.py)"),
     'linkedin': ('LinkedIn', 'LinkedIn internship search, Canada and US, read signed out; applied through the agent '
                              "browser's LinkedIn sign-in (linkedin_parse.py all)"),
 }

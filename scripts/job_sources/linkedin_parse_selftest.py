@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline checks for linkedin_parse.py (search cards, detail pages, ages) and build_queue.py's company|title dedupe.
+"""Offline checks for linkedin_parse.py (search cards, detail pages, ages) and listing_filter.py's company|title dedupe.
 No network: the pages below are trimmed copies of LinkedIn's guest markup."""
 import importlib.util
 import os
@@ -78,7 +78,7 @@ check('easy apply', lp.parse_detail(ONSITE)[0] == 'easy')
 check('closed', lp.parse_detail(CLOSED)[1] is True)
 check('unknown when no apply button', lp.parse_detail('<html></html>')[0] == 'unknown')
 
-# build_queue: a LinkedIn row for a role already handled from another source is dropped by company|title.
+# listing_filter: a LinkedIn row for a role already handled from another source is dropped by company|title.
 with tempfile.TemporaryDirectory() as d:
     with open(os.path.join(d, 'attempted_jobs.txt'), 'w') as f:
         f.write('2026-11-27T22:09:09Z | https://jobright.ai/jobs/info/x | acme|software engineer intern summer2027|'
@@ -86,8 +86,8 @@ with tempfile.TemporaryDirectory() as d:
     with open(os.path.join(d, 'applied_jobs.txt'), 'w') as f:
         f.write('2026-11-27T20:45:52Z | Etched | Infra Intern | https://jobs.ashbyhq.com/e/1 | '
                 'https://jobright.ai/jobs/info/y | etched|infrastructure engineering projects intern|san jose ca\n')
-    bq = load('bq', config.script('build_queue.py'))
-    bq.DATA = d
+    import listing_filter as bq
+    bq.config.DATA_DIR = d
     got = bq.handled_company_titles()
     check('handled from attempted', bq.company_title('Acme', 'Software Engineer Intern - Summer-2027') in got, got)
     check('handled from applied', bq.company_title('Etched', 'Infrastructure Engineering & Projects Intern') in got, got)

@@ -111,21 +111,18 @@ check('from an attempt: same keys, posting copied, no fetch', m['url_key'] == J 
       and m['from_attempt'] == src and 'Delta job text' in open(os.path.join(attempt.folder(m['id']), 'posting.txt')).read(), m)
 check('the pending reapply request is used up', not reapply.pending())
 
-# screen_queue: skipped by URL key and by role key under another URL
-Q = os.path.join(tmp, 'queue.tsv')
+# screen_queue: done by URL key, and by role key under another URL
+import screen_queue  # noqa: E402
 other = 'https://jobright.ai/jobs/info/' + 'e' * 24
-rows = [(1, 'CANADA', 'Delta', 'SWE Intern', 'Toronto, ON', J, 'delta|swe intern|toronto on'),
-        (2, 'CANADA', 'Acme Robotics', 'Robotics Software Intern', 'Waterloo, ON', other, RK),
-        (3, 'US', 'Fresh Co', 'Intern', 'Austin, TX', 'https://jobright.ai/jobs/info/' + 'f' * 24, 'fresh co|intern|austin tx')]
-with open(Q, 'w') as f:
-    for r in rows:
-        f.write('%d\t%s\t%s\t%s\t%s\t%s\t2026-11-21T01:00Z\tjobright\t%s\t%s\n' % (r[0], r[1], r[2], r[3], r[4], r[5], r[5], r[6]))
-p = subprocess.run([sys.executable, config.script('screen_queue.py'), 'remaining', '--queue', Q, '--since', '2000-01-01T00:00:00Z'],
-                   capture_output=True, text=True, env=os.environ)
-out = p.stdout + p.stderr
-check('queue skips the listing applied by hand (URL key)', 'Delta' not in out, out)
-check('queue skips the same job under another URL (role key)', 'Acme Robotics' not in out, out)
-check('other listings stay', 'Fresh Co' in out and 'remaining=1' in out, out)
+rows = [dict(company='Delta', uk=J, rk='delta|swe intern|toronto on', source='jobright'),
+        dict(company='Acme Robotics', uk=other, rk=RK, source='jobright'),
+        dict(company='Fresh Co', uk='https://jobright.ai/jobs/info/' + 'f' * 24, rk='fresh co|intern|austin tx', source='jobright')]
+by_url, _ = screen_queue.records()
+done = screen_queue.applied_roles()
+left = [r['company'] for r in rows if not screen_queue.done_already(r, by_url, done)]
+check('the listing applied by hand is done (URL key)', 'Delta' not in left, left)
+check('the same job under another URL is done (role key)', 'Acme Robotics' not in left, left)
+check('other listings stay', left == ['Fresh Co'], left)
 
 print('\nSUMMARY: %d passed, %d failed' % (sum(res), len(res) - sum(res)))
 sys.exit(0 if all(res) else 1)

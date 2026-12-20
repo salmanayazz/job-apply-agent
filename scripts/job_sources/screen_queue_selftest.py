@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Self-test for screen_queue.py and prescreen.py: lazy `next`, the page-facts cache, no-data pages, cooldown, failures.
+"""Self-test for screen_queue.py: the rules, the page-facts cache, no-data and bot-check pages, records.
 No network (fetch and curl are faked), temp folders only."""
 import contextlib
-import io
 import json
 import os
 import shutil
@@ -18,7 +17,6 @@ os.environ['JOB_APPS_DATA_DIR'] = tmp + '/data'
 os.makedirs(tmp + '/data')
 import config  # noqa: E402,F401
 import screen_queue as sq  # noqa: E402
-import prescreen  # noqa: E402
 
 res = []
 
@@ -69,60 +67,26 @@ def fake_fetch(url):
     return PAGES[jid], page_html(PAGES[jid])
 
 
-recorded = []
 real_fetch = sq.fetch_jobright
 sq.fetch_jobright = fake_fetch
 sq.resume_grad = lambda: (2027, 12)
-sq.record_ineligible = lambda row, reason, run_log='': (recorded.append((row['uk'], reason)), '')[1]
-sq.reapply.queue_rows = lambda: []
-sq.sources.is_on = lambda s: True
+sq.reapply.pending = lambda: {}
 
 
 def mkrow(i, source='jobright-ca', country='CANADA', url=None):
     u = url or 'https://jobright.ai/jobs/info/' + IDS[i]
-    return dict(idx=i + 1, country=country, company='Co%d' % (i + 1), title='SWE Intern', location='Toronto', url=u,
+    return dict(country=country, company='Co%d' % (i + 1), title='SWE Intern', location='Toronto', url=u,
                 posted='2026-12-18T00:00Z', source=source, uk=u, rk='co%d|swe intern|toronto' % (i + 1))
-
-
-def qline(r):
-    return '\t'.join(str(r[k]) for k in ('idx', 'country', 'company', 'title', 'location', 'url', 'posted', 'source', 'uk', 'rk'))
-
-
-def write_queue(name, rows):
-    path = '%s/%s.tsv' % (tmp, name)
-    open(path, 'w').write(''.join(qline(r) + '\n' for r in rows))
-    return path
-
-
-Q = write_queue('queue', [mkrow(i) for i in range(4)] + [mkrow(9, source='simplify', country='US', url='https://ex.com/j/1')])
-
-
-def run(cmd, n=1, dry_run=False, queue=None):
-    a = sq.argparse.Namespace(queue=queue or Q, since=None, n=n, run_log=None, dry_run=dry_run)
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out):
-        getattr(sq, 'cmd_' + cmd)(a)
-    return out.getvalue()
 
 
 try:
     fetches.clear()
-    out = run('remaining')
-    check('remaining does no network', not fetches and 'remaining=5' in out, (fetches, out))
-
-    out = run('next')
-    lines = out.splitlines()
-    check('next skips a rule SKIP and records it', recorded and recorded[0][0].endswith(IDS[0]) and lines[0].startswith('SKIPPED\t1\tCo1'), (recorded, out))
-    check('next prints the chosen row (ROW prefix) with its sentences', lines[1].startswith('ROW\t2\tCANADA\tCo2\t') and 'SCREEN\tOK' in out
-          and 'FLAGS\tEDU_SNIPPET' in out and 'SENTENCE\tMust graduate between Dec 2027 and May 2028.' in out and 'Python.' not in out, out)
-    check('next screened lazily (only the rows it had to pass)', fetches == IDS[:2], fetches)
-
+    v0, v1 = sq.screen_row(mkrow(0)), sq.screen_row(mkrow(1))
+    check('a closed page is a SKIP, an open one OK', v0[0] == 'SKIP' and v0[1].startswith('CLOSED') and v1[0] == 'OK', (v0, v1))
     fetches.clear()
-    out2 = run('next')
-    check('a pass is cached: a second call does not refetch it', not fetches and 'SENTENCE\tMust graduate' in out2, (fetches, out2))
-    check('the skip came from the cache too', recorded[-1][0].endswith(IDS[0]))
+    sq.screen_row(mkrow(1))
+    check('a page read once is cached: no second fetch', not fetches, fetches)
     check('no temp file is left behind', not [f for f in os.listdir(tmp + '/data') if f.endswith('.tmp')])
-
     pages = cache_pages()
     e = pages[IDS[1]]
     check('the written cache is valid JSON holding page facts, not verdicts',
@@ -140,61 +104,26 @@ try:
     check('country change re-judges cached facts too', sq.screen_row(mkrow(0, country='US'), (2027, 12))[0] == 'SKIP')
 
     # screen_row is exactly decide()'s pair
-    same = all(sq.screen_row(mkrow(i), (2027, 12)) == sq.decide(mkrow(i), PAGES[IDS[i]], (2027, 12)) for i in range(5))
+    same = all(sq.screen_row(mkrow(i), (2027, 12)) == sq.decide(mkrow(i), PAGES[IDS[i]], (2027, 12)) for i in (0, 1, 3, 4))
     d = mkrow(9, source='simplify', country='US', url='https://ex.com/j/1')
     check('screen_row returns decide()\'s pair', same and sq.screen_row(d, (2027, 12)) == sq.decide(d, None, (2027, 12)))
+    check('a non-Jobright row is not screened', sq.screen_row(d)[0] == 'UNSCREENED')
 
     # reapply rows are never fetched
     fetches.clear()
-    rr = mkrow(3, source='reapply')
-    p = sq.screen_page(rr)
-    empty = write_queue('empty', [])
-    with patched(sq.reapply, queue_rows=lambda: [rr]):
-        out = run('next', queue=empty)
-    check('a Jobright reapply row is NOT_SCREENED and never fetched', p['status'] == 'NOT_SCREENED' and not fetches
-          and 'SCREEN\tNOT_SCREENED\treapply' in out and 'FLAGS' not in out and out.startswith('ROW\t4\t'), (p, fetches, out))
+    v = sq.screen_row(mkrow(3, source='reapply'))
+    check('a Jobright reapply row is never screened or fetched', v == ('OK', 'reapply requested by the owner') and not fetches, (v, fetches))
 
-    # other sources pass
-    out = run('next', queue=write_queue('direct', [d]))
-    check('a non-Jobright row passes as NOT_SCREENED', 'SCREEN\tNOT_SCREENED' in out and 'FLAGS' not in out, out)
-
-    # no-data page: not cached, applied to, retried on a later call
+    # no-data page: not cached, fetched again later
     fetches.clear()
-    Q2 = write_queue('nodata', [mkrow(2)])
-    out = run('next', queue=Q2)
-    check('a no-data row is still printed, marked NO_DATA', 'SCREEN\tNO_DATA' in out and 'FLAGS' not in out, out)
-    check('a no-data page is not cached as a result', IDS[2] not in cache_pages())
-    run('next', queue=Q2)
+    v = sq.screen_row(mkrow(2))
+    check('a no-data page is UNSCREENED', v[0] == 'UNSCREENED', v)
+    check('a no-data page is not cached', IDS[2] not in cache_pages())
+    sq.screen_row(mkrow(2))
     check('a no-data page is fetched again on a later call', fetches.count(IDS[2]) == 2, fetches)
 
-    # failed record: RECORD_FAILED, no loop, retried on the next call
-    fails = []
-    Q3 = write_queue('recfail', [mkrow(0), mkrow(3)])
-    with patched(sq, record_ineligible=lambda row, reason, run_log='': fails.append(row['uk']) or 'lock\ttimeout\nboom'):
-        out = run('next', queue=Q3)
-        out_b = run('next', queue=Q3)
-        out_none = run('next', queue=write_queue('recfail1', [mkrow(0)]))
-    check('a failed record prints RECORD_FAILED (one line, tab fields) and moves on',
-          out.splitlines()[0].startswith('RECORD_FAILED\t1\tCo1\tSWE Intern\thttps://jobright.ai/') and out.splitlines()[0].endswith('lock timeout boom')
-          and out.count('\n') >= 3 and 'ROW\t4\t' in out and 'SKIPPED' not in out, out)
-    check('the failed row is tried again on the next call, not looped', len(fails) == 3 and fails[0] == fails[1], fails)
-    check('NONE says when a record failed', out_none.splitlines()[-1].startswith('NONE') and 'could not be recorded' in out_none and 'RECORD_FAILED' in out_none, out_none)
-
-    # --dry-run records nothing
-    before = len(recorded)
-    out = run('next', dry_run=True)
-    check('--dry-run records nothing and says so', len(recorded) == before and out.splitlines()[0].startswith('SKIPPED')
-          and out.splitlines()[0].endswith('(dry run)'), (recorded, out))
-
-    # -n 2 and NONE
-    Q4 = write_queue('two', [mkrow(1), mkrow(3), mkrow(4)])
-    out = run('next', n=2, queue=Q4)
-    check('-n 2 prints two rows', out.count('ROW\t') == 2 and 'ROW\t5' not in out, out)
-    out = run('next', queue=write_queue('onlyskip', [mkrow(0)]))
-    check('NONE when every row is skipped', out.splitlines()[-1] == 'NONE: every queue row is recorded or skipped', out)
-
     # the cache is best effort
-    for bad in ('[1, 2]', '{"pages": [1], "failed": 5}', '{"pages": {"%s": "junk", "%s": {"facts": 3, "ts": 1}}}' % (IDS[3], IDS[1]), 'not json {'):
+    for bad in ('[1, 2]', '{"pages": [1]}', '{"pages": {"%s": "junk", "%s": {"facts": 3, "ts": 1}}}' % (IDS[3], IDS[1]), 'not json {'):
         open(sq.CACHE, 'w').write(bad)
         fetches.clear()
         v = sq.screen_row(mkrow(3), (2027, 12))
@@ -206,9 +135,8 @@ try:
     open(blocker, 'w').write('x')
     with patched(sq, CACHE=blocker + '/cache.json'):
         try:
-            out = run('next', queue=Q4)
-            ok = 'ROW\t2' in out
-            sq.cache_update(page={'z': {'ts': time.time(), 'facts': {'a': 1}}}, failed={'z': time.time()})
+            ok = sq.screen_row(mkrow(1))[0] == 'OK'
+            sq.cache_update({'z': {'ts': time.time(), 'facts': {'a': 1}}})
         except Exception as ex:  # noqa: BLE001
             ok = False
             print(ex)
@@ -216,16 +144,16 @@ try:
 
     # cache_update from several threads keeps every key
     open(sq.CACHE, 'w').write('{}')
-    ts = [threading.Thread(target=sq.cache_update, kwargs=dict(page={'t%02d' % i: dict(ts=time.time(), facts={'k': i})})) for i in range(16)]
+    ts = [threading.Thread(target=sq.cache_update, args=({'t%02d' % i: dict(ts=time.time(), facts={'k': i})},)) for i in range(16)]
     [t.start() for t in ts]
     [t.join() for t in ts]
     check('threads calling cache_update keep every key', set('t%02d' % i for i in range(16)) <= set(cache_pages()), sorted(cache_pages()))
-    sq.cache_update(page={'old': dict(ts=time.time() - 15 * 86400, facts={'k': 1})})
+    sq.cache_update({'old': dict(ts=time.time() - 15 * 86400, facts={'k': 1})})
     check('entries older than 14 days are dropped on write', 'old' not in cache_pages())
     c1 = sq.cache_load()
     check('the parsed cache is reused until the file changes', sq.cache_load() is c1)
 
-    # the real fetch with fake curl/time: batch cooldown only in screen_page
+    # the real fetch with fake curl/time
     calls = []
     htmls = {}
 
@@ -238,32 +166,17 @@ try:
     sq.JR_GAP = 0
     X, Y = 'f' * 24, '1' * 24
     ux = 'https://jobright.ai/jobs/info/' + X
-    rowx = mkrow(0, url=ux)
     PAGES_OK = {'jobTitle': 'SWE Intern', 'qualifications': {'mustHave': ['Python.']}}
     htmls[Y] = page_html(PAGES_OK, 'Beta Inc', 'This job has closed')
     with patched(sq, subprocess=types.SimpleNamespace(run=fake_run), time=fake_time, fetch_jobright=real_fetch):
         r1 = real_fetch(ux)
         n1 = len(calls)
-        check('an empty page returns {} and is noted as failed', r1[0] == {} and X in sq.cache_load()['failed'] and n1 == 3, (r1, n1))
-        real_fetch(ux)
-        check('fetch_jobright itself has no cooldown (other callers retry as before)', len(calls) == 2 * n1, len(calls))
-        p = sq.screen_page(rowx, (2027, 12), batch=True)
-        check('batch screen_page within the cooldown is NO_DATA without fetching', p['status'] == 'NO_DATA' and len(calls) == 2 * n1
-              and X not in cache_pages(), (p, len(calls)))
-        out = run('next', queue=write_queue('cool', [rowx]))
-        check('next ignores the cooldown and fetches', len(calls) == 3 * n1 and 'SCREEN\tNO_DATA' in out, (len(calls), out))
-        c = json.load(open(sq.CACHE))
-        c['failed'][X] = time.time() - sq.FAIL_COOLDOWN - 1
-        json.dump(c, open(sq.CACHE, 'w'))
-        sq.screen_page(rowx, (2027, 12), batch=True)
-        check('after the cooldown the batch fetches again', len(calls) == 4 * n1, len(calls))
+        check('an empty page returns {} after the back-off tries', r1[0] == {} and n1 == 3, (r1, n1))
         # a page that loads: closed flag and company come from the HTML and are cached
-        py = mkrow(1, url='https://jobright.ai/jobs/info/' + Y)
-        p = sq.screen_page(py, (2027, 12))
+        v = sq.screen_row(mkrow(1, url='https://jobright.ai/jobs/info/' + Y), (2027, 12))
         ent = cache_pages()[Y]
         check('a loaded page caches the closed flag from the HTML and the company',
-              p['verdict'] == 'SKIP' and p['reason'].startswith('CLOSED') and ent['closed'] is True and ent['company'] == 'Beta Inc'
-              and p['company'] == 'Beta Inc', (p, ent))
+              v[0] == 'SKIP' and v[1].startswith('CLOSED') and ent['closed'] is True and ent['company'] == 'Beta Inc', (v, ent))
         # a bot-check page: no back-off, nothing cached as facts, later fetches also make a single attempt
         BOT = '<html><head><title>Security check | Jobright</title></head><body>checking</body></html>'
         sleeps = []
@@ -273,10 +186,9 @@ try:
         n0 = len(calls)
         sq._jr_blocked[0] = None
         rz = real_fetch('https://jobright.ai/jobs/info/' + Z1)
-        check('a bot-check page: one attempt, no back-off, empty result, noted as failed',
-              rz[0] == {} and len(calls) == n0 + 1 and not sleeps and Z1 in sq.cache_load()['failed'], (rz[0], len(calls) - n0, sleeps))
-        pz = sq.screen_page(mkrow(2, url='https://jobright.ai/jobs/info/' + Z2), (2027, 12))
-        check('a bot-check page is NO_DATA and caches no facts', pz['status'] == 'NO_DATA' and Z2 not in cache_pages(), pz)
+        check('a bot-check page: one attempt, no back-off, empty result', rz[0] == {} and len(calls) == n0 + 1 and not sleeps, (rz[0], len(calls) - n0, sleeps))
+        vz = sq.screen_row(mkrow(2, url='https://jobright.ai/jobs/info/' + Z2), (2027, 12))
+        check('a bot-check page is UNSCREENED and caches no facts', vz[0] == 'UNSCREENED' and Z2 not in cache_pages(), vz)
         htmls[Z2] = '<html></html>'  # an ordinary empty page right after a bot check: still one attempt
         n0 = len(calls)
         real_fetch('https://jobright.ai/jobs/info/' + Z2)
@@ -290,23 +202,17 @@ try:
     sq.fetch_jobright = fake_fetch
     check('swapped modules are restored', sq.time is time and sq.subprocess.run is not fake_run)
 
-    # rule helpers
-    jr_t = {'jobSummary': 'x'}
-    check('page_flags: "Systems" is not a master\'s title', sq.page_flags(jr_t, [], 'Embedded Systems Intern') == [])
-    check('page_flags: MS and PhD titles', sq.page_flags(jr_t, [], 'MS Software Intern') == ['TITLE_MASTERS']
-          and sq.page_flags(jr_t, [], 'PhD Research Intern') == ['TITLE_PHD'] and sq.page_flags(jr_t, [], 'BS/MS Intern') == [])
-    es = sq.edu_sentences({'qualifications': {'mustHave': ['Expected to work 40 hours.', 'Master the stack.', "Master's degree preferred.",
-                                                           'Expected graduation in 2028.', 'Expected graduation in 2028.']}})
-    check('edu_sentences: tighter, no repeats', es == ["Master's degree preferred.", 'Expected graduation in 2028.'], es)
-    check('edu_sentences keeps the cap', len(sq.edu_sentences({'qualifications': {'mustHave': ['Graduating %d.' % i for i in range(10)]}})) == 6)
-
-    # prescreen.py prints the company
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf), patched(sys, argv=['prescreen.py', IDS[1], 'https://jobright.ai/jobs/info/' + IDS[2]]):
-        prescreen.main()
-    ls = buf.getvalue().splitlines()
-    check('prescreen prints id, company, title, flags and sentences', ls[0].startswith(IDS[1] + ' | Acme Corp | SWE Intern | ')
-          and 'EDU_SNIPPET' in ls[0] and 'Must graduate' in ls[0] and 'NO_DATA' in ls[1] and ls[1].startswith(IDS[2]), buf.getvalue())
+    # records: a pending reapply hides older records; APPLIED role keys count under any URL
+    open(tmp + '/data/attempted_jobs.txt', 'w').write(
+        '2026-12-01T00:00:00Z | https://x.example/1 | a|swe|t | FAILED | 1 | r\n'
+        '2026-12-01T00:00:00Z | https://x.example/2 | b|swe|t | APPLIED | 1 | r\n')
+    by_url, _ = sq.records()
+    check('records reads the newest record per URL key', by_url['https://x.example/1'][3] == 'FAILED')
+    with patched(sq.reapply, pending=lambda: {'https://x.example/1': {'ts': '2026-12-02T00:00:00Z'}}):
+        check('records older than a reapply request do not count', 'https://x.example/1' not in sq.records()[0])
+    roles_done = sq.applied_roles()
+    check('an APPLIED role key is done under another URL', sq.done_already(dict(uk='https://y.example/9', rk='b|swe|t', source='x'), {}, roles_done)
+          and not sq.done_already(dict(uk='https://y.example/9', rk='b|swe|t', source='reapply'), {}, roles_done))
     check('jobright_company reads companyResult', sq.jobright_company(page_html({}, 'Zed'))['companyName'] == 'Zed' and sq.jobright_company('') == {})
 finally:
     shutil.rmtree(tmp, ignore_errors=True)

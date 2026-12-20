@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """History processor that keeps a long agent run inside the model's context. Pass it to an agent with
-roles.history_kwargs(). It runs before every model request, and its output replaces the stored history.
+agents.history_kwargs(). It runs before every model request, and its output replaces the stored history.
 
 What it does, in order:
   1. keeps the newest `keep_images` images (screenshots, in tool results or user messages) and replaces older ones

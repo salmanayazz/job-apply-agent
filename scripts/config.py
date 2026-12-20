@@ -22,7 +22,7 @@ import sys
 SCRIPTS = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(SCRIPTS)
 # The script folders, in the order a bare module name is looked up.
-GROUPS = ('browser_interaction', 'auth', 'tracking', 'job_sources', 'resume', 'agent')
+GROUPS = ('browser', 'auth', 'tracking', 'job_sources', 'resume', 'agent')
 for _g in reversed(GROUPS):
     _p = os.path.join(SCRIPTS, _g)
     if _p not in sys.path:
@@ -61,7 +61,7 @@ def path(key, default):
 
 
 DATA_DIR = path('JOB_APPS_DATA_DIR', 'data')                         # records, reapply queue, Discord channel list
-SECRETS_DIR = path('JOB_APPS_SECRETS_DIR', 'secrets')                # jobs.env, job_host.env, site_passwords.txt
+SECRETS_DIR = path('JOB_APPS_SECRETS_DIR', 'secrets')                # jobs.env, notify.env, site_passwords.txt, llm_keys.env
 PORTFOLIO = path('JOB_APPS_PORTFOLIO', 'professional-portfolio')     # resume.tex, resume.pdf, applicant_profile.txt
 RUN_LOGS = path('JOB_APPS_RUN_LOGS', '~/run_logs')                   # run logs, answers/, applications/, debug/, events.jsonl
 SCRATCH = path('JOB_APPS_SCRATCH', '~/scratch')                      # per-run working files (queue.tsv, listing clock, screenshots)

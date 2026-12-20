@@ -218,14 +218,12 @@ st, body, _ = call('POST', '/api/sources/nope', {'enabled': False})
 check('unknown source is a 400', st == 400)
 st, body, _ = call('POST', '/api/sources/simplify', {'enabled': 'no'})
 check('enabled must be a boolean', st == 400 and sources.is_on('simplify'))
-qpath = os.path.join(tmp, 'queue.tsv')
-with open(qpath, 'w') as f:
-    f.write('1\tUS\tD Co\tSWE Intern\tNYC\thttps://d.example/1\tx\tdiscord\thttps://d.example/1\td co|swe intern|nyc\n')
-    f.write('2\tUS\tS Co\tSWE Intern\tNYC\thttps://s.example/1\tx\tsimplify\thttps://s.example/1\ts co|swe intern|nyc\n')
-import screen_queue  # noqa: E402
-check('screen_queue drops rows of a source that is off', [r['source'] for r in screen_queue.read_queue(qpath)] == ['simplify'])
+import listing_filter  # noqa: E402
+qrows = [dict(source='discord', company='D Co', title='SWE Intern', location='NYC', url='https://d.example/1', posted='x'),
+         dict(source='simplify', company='S Co', title='SWE Intern', location='NYC', url='https://s.example/1', posted='x')]
+check('listing_filter drops rows of a source that is off', [r['source'] for r in listing_filter.keep(qrows)[0]] == ['simplify'])
 st, body, _ = call('POST', '/api/sources/discord', {'enabled': True})
-check('and turns it back on', st == 200 and sources.is_on('discord') and len(screen_queue.read_queue(qpath)) == 2)
+check('and turns it back on', st == 200 and sources.is_on('discord') and len(listing_filter.keep(qrows)[0]) == 2)
 st, body, h = call('GET', '/attempts/%s/posting.html' % applied['id'])
 check('posting.html served with a CSP that blocks scripts and forms', st == 200 and "default-src 'none'" in h['Content-Security-Policy']
       and 'script-src' not in h['Content-Security-Policy'] and "form-action 'none'" in h['Content-Security-Policy'])

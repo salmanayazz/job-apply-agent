@@ -104,7 +104,7 @@ def _field(task, label):
 
 
 def listing_of(task):
-    """('Company - Role', url key) from a task made by roles.listing_task; empty strings when the task names no listing."""
+    """('Company - Role', url key) from a task made by agents.listing_task; empty strings when the task names no listing."""
     company, title = _field(task, 'Company'), _field(task, 'Role')
     return ' - '.join(x for x in (company, title) if x), _field(task, 'URL key')
 
@@ -195,7 +195,7 @@ class RunLog:
             self.event('log_error', text=trim('%s: %s' % (type(e).__name__, e)))
 
     def end(self, result):
-        """Close the log with a roles.Result (output, error, counts)."""
+        """Close the log with a agents.Result (output, error, counts)."""
         out = result.output
         body = {'ok': out is not None, 'requests': result.requests, 'tool_calls': result.tool_calls,
                 'seconds': round(result.seconds, 1)}

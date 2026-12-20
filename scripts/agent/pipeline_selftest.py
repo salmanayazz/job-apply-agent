@@ -62,7 +62,7 @@ resume_tailor.posting_text = lambda url: 'Posting text for ' + url
 rr = {'uk': 'https://jobs.test/j/9', 'source': 'reapply'}  # not in verdicts: any screening would raise KeyError
 check('reapply rows skip all screening', pipeline.screen_listing(rr)[0] == 'queue')
 if HAVE_AI:
-    import roles  # noqa: E402
+    import agents  # noqa: E402
     reject = TestModel(call_tools=[], custom_output_args={'decision': 'reject', 'reason': 'Master only', 'grad_window': ''})
     accept = TestModel(call_tools=[], custom_output_args={'decision': 'queue', 'reason': 'fits', 'grad_window': 'after May 2028'})
     check('a fixed-rule skip is recorded without the LLM', pipeline.screener_step(model=reject) and recorded[0][0].endswith('/1'))
@@ -262,7 +262,7 @@ if HAVE_AI:
     def tailor_spy(messages, info):
         tailed.append(1)
         raise RuntimeError('tailor ran')
-    roles.llm.model_for = lambda role, variant='': (variants.append((role, variant)), (FunctionModel(spy), {}))[1]
+    agents.llm.model_for = lambda role, variant='': (variants.append((role, variant)), (FunctionModel(spy), {}))[1]
     has['v'] = 'FAILED attempts=1'
     st, err = pipeline.apply_listing(pipeline.get(uk), FunctionModel(tailor_spy))
     r = pipeline.get(uk)
@@ -275,11 +275,11 @@ if HAVE_AI:
     check('attempt meta: model, try and the links between the two tries', m1['try'] == 1 and m1['next_attempt'] == a2 and 'previous_attempt' not in m1
           and m2['try'] == 2 and m2['previous_attempt'] == a1 and m2['model'] == 'big' and m1['model'] != 'big'
           and [x.split('/')[0] for x in m2['agent_logs']] == ['applicant'], (m1, m2))
-    check('a listing is never retried twice', not pipeline.retry_wanted(r, roles.Result(output=None, error='x')))
+    check('a listing is never retried twice', not pipeline.retry_wanted(r, agents.Result(output=None, error='x')))
 
     other = UK(39)
     has['v'] = 'FAILED attempts=1'
-    roles.llm.model_for = lambda role, variant='': (FunctionModel(crash), {})
+    agents.llm.model_for = lambda role, variant='': (FunctionModel(crash), {})
     st, err = pipeline.apply_listing(pipeline.get(other), FunctionModel(tailor_spy))
     r = pipeline.get(other)
     check('a retry that fails is done FAILED, not queued again', st == 'FAILED' and r['state'] == 'done' and r['retry'] == 0, dict(r))
@@ -288,7 +288,7 @@ if HAVE_AI:
         raise ModelHTTPError(401, 'claude', {'error': 'bad key'})
     pipeline.insert_new([rowd(60)])
     pipeline.set_state(UK(60), 'queued', retry=1, retried=1)
-    roles.llm.model_for = lambda role, variant='': (FunctionModel(auth_down), {})
+    agents.llm.model_for = lambda role, variant='': (FunctionModel(auth_down), {})
     st, err = pipeline.apply_listing(pipeline.get(UK(60)))
     check('a setup error on a retry keeps it pending', st == '' and err and pipeline.get(UK(60))['state'] == 'queued' and pipeline.get(UK(60))['retry'] == 1)
     pipeline.set_state(UK(60), 'rejected')
@@ -317,7 +317,7 @@ if HAVE_AI:
     pipeline.connect()  # a second connect must not fail
     pipeline.DB = real_db
     check('status shows the retry flag and model', all('retry' in x for x in pipeline.status()['listings']) and pipeline.status()['retry_model'] == 'big')
-    del roles.llm.model_for
+    del agents.llm.model_for
 
 pipeline.set_state('https://jobs.test/j/6', 'applying')
 pipeline.recover()

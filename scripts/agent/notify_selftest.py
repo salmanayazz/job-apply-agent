@@ -39,7 +39,7 @@ replies[:] = [(500, ''), (500, '')]
 check('two failures give up', notify.send_one('x') is False)
 pieces = notify.split_text('\n'.join('line %d %s' % (i, 'x' * 50) for i in range(100)))
 check('split under the limit at line breaks', all(len(p) <= 1900 for p in pieces) and len(pieces) > 1 and '\n'.join(pieces).count('line ') == 100)
-check('user agent is plain', 'Hermes' not in notify.USER_AGENT)
+check('user agent names the pipeline only', notify.USER_AGENT == 'job-apps-pipeline/1.0')
 
 import llm_settings  # noqa: E402
 llm_settings.set_pipeline(timezone='America/Vancouver')

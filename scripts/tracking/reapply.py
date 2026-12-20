@@ -4,11 +4,11 @@
   reapply.py add --url-key URL --role-key "company|title|location" --company C --title T [--location L]
                  [--country CANADA|US] [--listing-url URL] [--note TEXT] [--from-attempt ID]
   reapply.py cancel --url-key URL
-  reapply.py pending          print the pending requests as queue rows (tab separated, the queue.tsv format, source 'reapply')
+  reapply.py pending          print the pending requests as listings (tab separated, source 'reapply')
   reapply.py list             every request with its state (JSON lines)
 
 Nothing in the records is deleted. A pending request makes screen_queue.py ignore the listing's records older than the
-request, put the listing at the front of the queue, and skip its automatic prescreen (the owner already decided).
+request; the pipeline puts the listing at the front of the queue and skips its screening (the owner already decided).
 The listing's next final record (record.py write, any status but PENDING) marks the request done, so one click gives
 one new try. Kept in data/reapply.jsonl, one event per line, under the records lock.
 """
@@ -103,10 +103,10 @@ def done(url_key, attempt_id='', locked=False):
 
 
 def queue_rows():
-    """Pending requests as screen_queue.read_queue rows, oldest request first."""
+    """Pending requests as pipeline listings (source 'reapply'), oldest request first."""
     out = []
     for k, r in sorted(pending().items(), key=lambda kv: kv[1]['ts']):
-        out.append(dict(idx=0, country=r.get('country') or 'US', company=r.get('company', ''), title=r.get('title', ''),
+        out.append(dict(country=r.get('country') or 'US', company=r.get('company', ''), title=r.get('title', ''),
                         location=r.get('location', ''), url=r.get('listing_url') or k, posted=r['ts'], source='reapply',
                         uk=k, rk=r.get('role_key', ''), requested_at=r['ts']))
     return out
@@ -132,7 +132,7 @@ def main():
     elif a.cmd == 'pending':
         rows = queue_rows()
         for r in rows:
-            print('\t'.join(str(r[k]) for k in ('idx', 'country', 'company', 'title', 'location', 'url', 'posted', 'source', 'uk', 'rk')))
+            print('\t'.join(str(r[k]) for k in ('country', 'company', 'title', 'location', 'url', 'posted', 'source', 'uk', 'rk')))
         print('pending=%d' % len(rows))
     else:
         for r in state().values():

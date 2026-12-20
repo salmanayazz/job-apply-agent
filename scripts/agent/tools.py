@@ -7,8 +7,8 @@
   screen_click(x, y)         click at desktop pixel x, y
   screen_key(keys)           press a key or combination (xdotool names, e.g. Return, ctrl+a)
   screen_type(text)          type text where the focus is
-  decide_answers(...)        (applicant only, fill_page.py) has the answerer agent decide the answers on a form page
-  check_answers()            (applicant only, fill_page.py) checks in code that the page shows them
+  decide_answers(...)        (applicant only, form.py) has the answerer agent decide the answers on a form page
+  check_answers()            (applicant only, form.py) checks in code that the page shows them
 
 The desktop tools need xdotool and ImageMagick (`import`) and act on config.DISPLAY. Per-role sets are in TOOLSETS.
 """
@@ -266,8 +266,8 @@ SCREEN = (screen_shot, screen_click, screen_key, screen_type)
 
 
 def applicant_tools(window=None):
-    import fill_page  # (fill_page imports this module, so it is imported here)
-    return [shell_tool(output_limit(window)), view_image, *SCREEN, fill_page.decide_answers, fill_page.check_answers]
+    import form  # (form imports this module, so it is imported here)
+    return [shell_tool(output_limit(window)), view_image, *SCREEN, form.decide_answers, form.check_answers]
 
 
 # Each role's tools, as a function of the model's context window (sizes the shell's output limit).

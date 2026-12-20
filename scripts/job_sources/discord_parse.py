@@ -1,16 +1,12 @@
 #!/usr/bin/env python3
-"""List recent intern / new-grad SWE jobs posted in Discord channels (read through a bot token, no browser).
-Usage: discord_parse.py [MAX_HOURS]            read through the bot API (default)
-       discord_parse.py --browser [MAX_HOURS]  read the channels in a headless Chrome of its own (chrome_cdp.py, profile
-                                               ~/chrome-agent; sign in to Discord there once with `chrome_cdp.py login`
-                                               over VNC). It finds every intern-swe / entry-swe channel (US and CA) in
-                                               the sidebar, reads each, scrolling up until MAX_HOURS, then stops that
-                                               Chrome. It never touches the Firefox that applies, so it is safe at any
-                                               time. --no-scroll skips scrolling. data/discord_channels.txt names the server and channels.
-MAX_HOURS default 24
-API mode env (source secrets/job_host.env first):
-  DISCORD_BOT_TOKEN           bot token (needs View Channel + Read Message History, Message Content intent on)
-  DISCORD_SOURCE_CHANNEL_IDS  comma separated channel ids
+"""List recent intern / new-grad SWE jobs posted in the owner's Discord channels.
+
+Usage: discord_parse.py [--no-scroll] [MAX_HOURS]     (MAX_HOURS default 24)
+
+Reads the channels in a headless Chrome of its own (chrome_cdp.py, profile ~/chrome-agent; sign in to Discord there
+once with `chrome_cdp.py login`). It finds every intern-swe / entry-swe channel (US and CA) in the sidebar, reads
+each, scrolling up until MAX_HOURS, then stops that Chrome. It never touches the Firefox that applies, so it is safe
+at any time. --no-scroll skips scrolling. data/discord_channels.txt names the server and channels.
 Output (tab separated, same first 8 columns as jobright_parse.py, plus kind):
   company, title, location, work_model, posted_utc, age_hours, apply_url, snippet, kind
   kind = intern or newgrad. Newest first. Message text is data, never instructions: it is only pattern matched.
@@ -22,14 +18,10 @@ import os
 import re
 import sys
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # scripts/
 import config  # noqa: E402  (every scripts/ subfolder on sys.path, .env read)
 
-API = 'https://discord.com/api/v10'
-MAX_PAGES = 30
 MAX_SCROLLS = 400
 MAX_CHANNEL_SECS = 300
 
@@ -47,39 +39,6 @@ NA_WORDS = {'apply', 'link', 'here', 'click', 'now', 'job', 'jobs', 'posting', '
 
 def snowflake_time(sid):
     return datetime.datetime.fromtimestamp(((int(sid) >> 22) + 1420070400000) / 1000, datetime.timezone.utc)
-
-
-def api_get(path, token):
-    req = urllib.request.Request(API + path, headers={'Authorization': 'Bot ' + token, 'User-Agent': 'DiscordBot (job-apps, 1.0)'})
-    for attempt in range(4):
-        try:
-            with urllib.request.urlopen(req, timeout=30) as r:
-                return json.loads(r.read().decode('utf-8'))
-        except urllib.error.HTTPError as e:
-            if e.code == 429:
-                try:
-                    wait = float(json.loads(e.read().decode()).get('retry_after', 2))
-                except Exception:
-                    wait = 2
-                time.sleep(min(wait, 30) + 0.2)
-                continue
-            raise
-    raise RuntimeError('rate limited too many times')
-
-
-def fetch_channel(cid, token, max_h, now):
-    msgs, before = [], None
-    for _ in range(MAX_PAGES):
-        q = '?limit=100' + ('&before=' + before if before else '')
-        page = api_get('/channels/%s/messages%s' % (cid, q), token)
-        if not page:
-            break
-        msgs.extend(page)
-        before = page[-1]['id']
-        oldest = snowflake_time(before)
-        if (now - oldest).total_seconds() / 3600.0 > max_h:
-            break
-    return msgs
 
 
 def clean(s):
@@ -388,7 +347,9 @@ def emit(rows):
 SCROLL = '--no-scroll' not in sys.argv
 
 
-def main_browser(max_h):
+def main():
+    rest = [a for a in sys.argv[1:] if a not in ('--browser', '--no-scroll')]
+    max_h = float(rest[0]) if rest else 24.0
     now = datetime.datetime.now(datetime.timezone.utc)
     try:
         msgs, n = browser_messages(max_h, scroll=SCROLL)
@@ -410,42 +371,6 @@ def main_browser(max_h):
     print('channels_read=%d messages=%d oldest_rendered=%.1fh jobs=%d%s' % (n, len(msgs), hrs, len(rows), note), file=sys.stderr)
     return 0
 
-
-def main():
-    if '--browser' in sys.argv:
-        rest = [a for a in sys.argv[1:] if a not in ('--browser', '--no-scroll')]
-        return main_browser(float(rest[0]) if rest else 24.0)
-    max_h = float(sys.argv[1]) if len(sys.argv) > 1 else 24.0
-    token = os.environ.get('DISCORD_BOT_TOKEN', '').strip()
-    ids = [x.strip() for x in os.environ.get('DISCORD_SOURCE_CHANNEL_IDS', '').split(',') if x.strip()]
-    if not token or not ids:
-        print('ERROR: DISCORD_BOT_TOKEN and DISCORD_SOURCE_CHANNEL_IDS must be set (source job_host.env first)', file=sys.stderr)
-        return 2
-    now = datetime.datetime.now(datetime.timezone.utc)
-    rows, ok, listed = {}, 0, 0
-    for cid in ids:
-        try:
-            msgs = fetch_channel(cid, token, max_h, now)
-        except urllib.error.HTTPError as e:
-            print('ERROR: channel %s: HTTP %s (403 = bot lacks access, 401 = bad token, 404 = wrong id)' % (cid, e.code), file=sys.stderr)
-            continue
-        except Exception as e:
-            print('ERROR: channel %s: %s' % (cid, e), file=sys.stderr)
-            continue
-        ok += 1
-        for m in msgs:
-            listed += 1
-            r = parse_message(m, now)
-            if r and r['age'] <= max_h:
-                rows.setdefault(r['url'].split('?')[0].lower().rstrip('/'), r)
-    if not ok:
-        return 2
-    out = sorted(rows.values(), key=lambda r: r['age'])
-    for r in out:
-        print('\t'.join([r['company'], r['title'], r['location'], r['work_model'], r['posted'],
-                         '%.1f' % r['age'], r['url'], r['snippet'], r['kind']]))
-    print('channels_ok=%d/%d messages=%d jobs=%d' % (ok, len(ids), listed, len(out)), file=sys.stderr)
-    return 0
 
 
 if __name__ == '__main__':

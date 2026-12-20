@@ -60,7 +60,7 @@ import smooth_scroll  # noqa: E402  wheel scrolling instead of jumps; see smooth
 import metrics  # noqa: E402  success/failure event log; see metrics.py
 import answers  # noqa: E402  what was answered, for review after the fact; see answers.py
 from browser import short  # noqa: E402
-from answers import norm, same_answer  # noqa: E402  (shared with scripts/agent/fill_page.py)
+from answers import norm, same_answer  # noqa: E402  (shared with scripts/agent/form.py)
 
 FIND_JS = open(config.script('find.js'), encoding='utf-8').read()
 # the shared ref function (ref.js, without its comment lines), pasted into OPTIONS_JS

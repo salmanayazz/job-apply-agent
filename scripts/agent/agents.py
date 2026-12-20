@@ -8,7 +8,7 @@ limit and a wall-clock limit. run_role() runs one and never raises: it returns a
   tailor     prompts/pipeline_tailor_prompt.md   makes the tailored resume copy and validates it
   applicant  prompts/navigator_prompt.md         the navigator: opens the listing, signs in, moves between pages, submits
   answerer   prompts/answerer_prompt.md          decides the answer to every question on one form page (no browser)
-The applicant calls the answerer through its decide_answers tool (fill_page.py); it shares the applicant's usage limits and run log.
+The applicant calls the answerer through its decide_answers tool (form.py); it shares the applicant's usage limits and run log.
 """
 import asyncio
 import dataclasses
@@ -25,7 +25,7 @@ import llm_settings  # noqa: E402
 import history  # noqa: E402
 import agent_log  # noqa: E402
 import tools  # noqa: E402
-import fill_page  # noqa: E402
+import form  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 
 PROMPTS = os.path.join(config.REPO, 'prompts')
@@ -143,7 +143,7 @@ def build_agent(role, model=None, settings=None, variant=''):
     if model is None:
         model, settings = llm.model_for(role, variant)
     return Agent(model, instructions=prompt_text(role), output_type=OUTPUTS[role], tools=tools.tools_for(role, context_tokens(role)),
-                 deps_type=fill_page.FillDeps, model_settings=settings or None, retries=2, **history_kwargs(role))
+                 deps_type=form.FillDeps, model_settings=settings or None, retries=2, **history_kwargs(role))
 
 
 def listing_task(row, run_log='', extra=''):
@@ -178,8 +178,8 @@ def run_role(role, task, model=None, settings=None, seconds=None, variant='', he
     rl = agent_log.RunLog(role, task, model_label(role, model, variant))
     try:
         agent = build_agent(role, model, settings, variant)
-        deps = fill_page.FillDeps(task=task, row=row or {}, variant=variant, models=helpers or {}, log=rl,
-                                  runner=runner or fill_page.default_runner, request_limit=requests,
+        deps = form.FillDeps(task=task, row=row or {}, variant=variant, models=helpers or {}, log=rl,
+                                  runner=runner or form.default_runner, request_limit=requests,
                                   deadline=time.monotonic() + (seconds or secs))
 
         async def go():

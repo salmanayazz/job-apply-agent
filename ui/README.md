@@ -54,8 +54,8 @@ For a job you applied to yourself (a CAPTCHA listing the bot sent you as MANUAL,
 **Sources** (top bar) turns each job source on or off for the next runs (a run already going keeps what it read).
 Kept in `data/sources.json` by `scripts/job_sources/sources.py`; every source is on until turned off. The run reads its
 sources only through `scripts/job_sources/collect.py`, which runs the parser of each source that is on (never one that
-is off), then `build_queue.py` to filter and de-duplicate them into the queue. `build_queue.py` and `screen_queue.py`
-also drop queue rows whose source is off. Reapply requests are never dropped.
+is off), then `listing_filter.py` to filter and de-duplicate them into the pipeline's database. `listing_filter.py`
+also drops rows whose source is off. Reapply requests are never dropped.
 
 ## Job posting: download and fetch
 The ⤓ links next to the tabs download the saved job page (`posting.html`) and its text (`posting.txt`), named after the

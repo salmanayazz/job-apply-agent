@@ -4,8 +4,8 @@
   notify.py digest [--day YYYY-MM-DD] [--print]   build (and send, unless --print) the digest of a day's round
   notify.py ping TEXT                             send one message
 
-The webhook (DISCORD_WEBHOOK) is read at run time from the host settings file in the secrets folder, or the
-environment, and never printed. Messages stay under 1900 characters (split between listings, the group header
+The webhook (DISCORD_WEBHOOK) is read at run time from the environment or secrets/notify.env (the older name
+job_host.env is still read), and never printed. Messages stay under 1900 characters (split between listings, the group header
 repeated); a 429 is retried once. Counts come from the review UI's rounds (ui/store.py), so they match what the UI shows.
 """
 import datetime
@@ -21,7 +21,7 @@ import llm_settings  # noqa: E402  (the owner's timezone)
 
 LIMIT = 1900
 USER_AGENT = 'job-apps-pipeline/1.0'
-HOST_ENV = 'job_host.env'  # in config.SECRETS_DIR; holds DISCORD_WEBHOOK
+NOTIFY_ENV = ('notify.env', 'job_host.env')  # in config.SECRETS_DIR, first found; holds DISCORD_WEBHOOK
 COUNT_ORDER = (('APPLIED', 'applied'), ('FAILED', 'failed'), ('BLOCKED', 'blocked'), ('UNCONFIRMED', 'unconfirmed'),
                ('INELIGIBLE', 'ineligible'), ('SKIPPED', 'skipped'))
 GROUPS = (('Applied', ('APPLIED',)), ('Failed', ('FAILED', 'BLOCKED', 'UNCONFIRMED')))
@@ -31,15 +31,16 @@ def webhook():
     url = os.environ.get('DISCORD_WEBHOOK', '')
     if url:
         return url
-    try:
-        for line in open(os.path.join(config.SECRETS_DIR, HOST_ENV), encoding='utf-8'):
-            line = line.strip()
-            if line.startswith('export '):
-                line = line[7:]
-            if line.startswith('DISCORD_WEBHOOK='):
-                return line.split('=', 1)[1].strip().strip('"\'')
-    except OSError:
-        pass
+    for name in NOTIFY_ENV:
+        try:
+            for line in open(os.path.join(config.SECRETS_DIR, name), encoding='utf-8'):
+                line = line.strip()
+                if line.startswith('export '):
+                    line = line[7:]
+                if line.startswith('DISCORD_WEBHOOK='):
+                    return line.split('=', 1)[1].strip().strip('"\'')
+        except OSError:
+            continue
     return ''
 
 

@@ -404,7 +404,7 @@ def mhtml_to_html(mhtml_bytes):
 
 
 def snapshot(aid, html_file=None, tab=None, navigate=True, url=None):
-    """Save the job posting of attempt `aid` from an HTML/MHTML file, or from the agent browser (scripts/browser_interaction/page_capture.py)."""
+    """Save the job posting of attempt `aid` from an HTML/MHTML file, or from the agent browser (scripts/browser/page_capture.py)."""
     m = _load(aid)
     if html_file:
         with open(os.path.expanduser(html_file), 'rb') as f:
@@ -421,7 +421,7 @@ def snapshot(aid, html_file=None, tab=None, navigate=True, url=None):
     os.close(fd)
     try:
         argv = ['--out', out, '--tab', str(tab if tab is not None else 0)] + (['--url', target] if navigate and target else [])
-        code, msg = browser.dispatch('page_capture', argv)  # runs in the browser daemon (scripts/browser_interaction/page_capture.py)
+        code, msg = browser.dispatch('page_capture', argv)  # runs in the browser daemon (scripts/browser/page_capture.py)
         if code != 0:
             raise Err('capture from the agent browser failed: %s' % msg.strip()[-300:])
         with open(out, encoding='utf-8') as f:

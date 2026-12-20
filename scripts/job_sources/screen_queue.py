@@ -1,38 +1,16 @@
 #!/usr/bin/env python3
-"""Screen queue rows over the CLI (no browser) and tell the parent which row is next. Standard library only.
+"""The fixed screening rules for one listing (no LLM), and the record lookups the pipeline shares. Standard library only.
 
-  screen_queue.py next [--queue FILE] [-n N] [--run-log FILE] [--dry-run]
-      Screens lazily, just before applying: walks the rows with no record yet in queue order. A Jobright row is
-      fetched (or read from the cache) and run through the skip rules; a SKIP is written with record.py as
-      INELIGIBLE, attempts 2 (never retried) and the walk goes on to the next row. Prints the first N rows that
-      stay (default 1), each as:
-        ROW <tab> idx country company title location url url_key role_key
-        SCREEN <tab> OK|NO_DATA|NOT_SCREENED <tab> reason
-        FLAGS <tab> TITLE_MASTERS,TITLE_PHD,EDU_SNIPPET,NO_DATA or NONE      (OK rows only)
-        SENTENCE <tab> an exact posting sentence about graduation, enrollment or degree level   (zero or more)
-      Lines printed before the chosen row, one per skipped row:
-        SKIPPED <tab> idx company title reason       recorded as INELIGIBLE (with --dry-run: not recorded, "(dry run)")
-        RECORD_FAILED <tab> idx company title url reason error
-                                                     the skip could not be recorded; the row stays unrecorded, so a
-                                                     later call tries again. The caller writes the record itself.
-      NO_DATA (the page came back empty, e.g. rate limited) and NOT_SCREENED (another source, or a reapply row) rows
-      are still applied to, with no sentences to judge. `next` ignores the failed-fetch cooldown and fetches with the
-      normal back-off (it needs only a page or two per call). Prints  NONE: ...  when no row is left (it says so when
-      some skips could not be recorded). This script never judges the graduation sentences; the caller compares them
-      with the resume dates. A dry run records nothing but still fills the cache.
-  screen_queue.py remaining [--queue FILE]
-      Lists every row with no record yet and a count. No network, no screening.
-  screen_queue.py screen [--queue FILE] [--dry-run] [--run-log FILE]
-      Screens the whole queue at once (manual use). One line per row:  SKIP|OK|UNSCREENED <tab> queue# <tab> company
-      <tab> title <tab> reason. Writes the SKIPs as INELIGIBLE like next does. A page that failed to load within the
-      last 10 minutes is not fetched again (cooldown) and counts as NO_DATA.
+screen_row(row) runs the rules on a listing (a dict with country, company, title, url, source, uk, rk). A Jobright
+listing's page is fetched (or read from the cache) and judged; listings from other sources pass as NOT_SCREENED, and a
+reapply listing (the owner asked to try it again) is never screened.
 
 Page facts (the fields the rules read, whether the page was closed, the company) are kept in data/screen_cache.json by
-Jobright job id, so a page is fetched once, whichever command or process asks. The rules run on those facts every
-time, so a rule change applies at once. Entries expire after 14 days. The cache is best effort: an unreadable or
-malformed cache is treated as empty. Pages that came back empty are not kept; only the time of the failed fetch is.
+Jobright job id, so a page is fetched once, whichever process asks. The rules run on those facts every time, so a rule
+change applies at once. Entries expire after 14 days. The cache is best effort: an unreadable or malformed cache is
+treated as empty. Pages that came back empty are not kept.
 
-Skip rules (only things the parent or subagent would block anyway):
+Skip rules (only things the applicant would block anyway):
   CLOSED       Jobright says the job is deleted/closed or 'no longer accepting applications'.
   CITIZEN      US listing marked citizen-only, or text says U.S. citizenship is required.
   CLEARANCE    US listing needs a security clearance (TS/SCI, secret, ability to obtain a clearance).
@@ -41,15 +19,11 @@ Skip rules (only things the parent or subagent would block anyway):
   LINKEDIN     Jobright's only apply route is LinkedIn (isCompanySiteLink false, source 1): a sign-up wall, no employer form.
   US_SCHOOL    US listing requires enrollment at a school located in the United States (applicant attends SFU, Canada).
   GRAD_DATE    Jobright's 'Graduate by <term> <year>' is before the earliest graduation in the profile's range.
-Rows from other sources (Simplify, direct ATS links) are passed through as NOT_SCREENED.
-Pending reapply requests (reapply.py, the review UI's Reapply button) are read in as the first queue rows (source
-'reapply', idx 0) even when queue.tsv lacks them; they are never screened, and records older than the request are ignored.
-Rows whose source column names a source the owner turned off (sources.py, the review UI's Sources dialog) are dropped.
-A row whose role key is recorded as APPLIED (by a run, or by hand with manual.py) is treated as done even under another
-URL key, so the same job reached through another link is not applied to twice.
-Queue format (tab separated): idx country company title location url posted source url_key role_key
+
+records() and applied_roles() read data/attempted_jobs.txt and applied_jobs.txt: a listing whose role key is recorded
+as APPLIED (by a run, or by hand with manual.py) is done even under another URL key, and records older than a pending
+reapply request do not count.
 """
-import argparse
 import contextlib
 import json
 import os
@@ -66,12 +40,9 @@ except ImportError:  # Windows: no cross-process lock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # scripts/
 import config  # noqa: E402  (every scripts/ subfolder on sys.path, .env read)
 DATA = os.environ.get('JOB_APPS_DATA_DIR') or config.DATA_DIR
-QUEUE = os.path.join(config.SCRATCH, 'queue.tsv')
 import portfolio  # noqa: E402
 import reapply  # noqa: E402  owner requests to try a listing again (review UI)
-import sources  # noqa: E402  job sources the owner turned off (review UI)
 CACHE = os.path.join(DATA, 'screen_cache.json')
-FAIL_COOLDOWN = 600  # seconds before the batch `screen` fetches a page again that came back empty
 CACHE_DAYS = 14      # cache entries older than this are dropped on the next write
 # Last month of each term, used for 'Graduate by <term> <year>'.
 TERM_END = {'winter': 4, 'spring': 6, 'summer': 8, 'fall': 12, 'autumn': 12}
@@ -93,17 +64,12 @@ NO_SPONSOR = re.compile(r'without (the )?(need for )?(current or future |future 
                         r'must (have|possess|hold) (current |valid |legal |permanent )*(u\.?s\.? |united states )?work authori[sz]ation|'
                         r'(authori[sz]ed|authori[sz]ation|eligible) to work in the (u\.?s\.?|united states)[^.]{0,60}\b(now and in the future|both now and in the future)', re.I)
 GRAD_TITLE = re.compile(r'\b(ms|m\.s\.|masters?|master\'s|ph\.?d|doctoral|graduate student)\b', re.I)
-PHD_TITLE = re.compile(r'\b(ph\.?d|doctoral)\b', re.I)
 GRAD_ONLY = re.compile(r'(pursuing|enrolled in|currently in|student in)\s+(a |an )?(master\'?s|masters|ms|ph\.?d|doctoral|graduate)', re.I)
 US_SCHOOL = re.compile(r'(enrolled|pursuing)[^.]{0,60}(academic|degree|study)\s+(program|programme)[^.]{0,40}(physically )?(located )?in the (u\.?s\.?|united states)|(enrolled|enrollment|pursuing|attending|student)[^.]{0,80}(college|university|school|degree program|institution)[^.]{0,40}\b(located )?in the (u\.?s\.?|united states)\b|'
                        r'(u\.?s\.?|united states)[- ](based )?(accredited )?(college|university|institution|school)', re.I)
 UNDERGRAD = re.compile(r'bachelor|undergrad|\bbs\b|\bb\.s\.|\bbsc\b', re.I)
 # Hedged wording ('may require', 'preferred', 'a plus') is not a hard requirement: leave those to the subagent.
 HEDGE = re.compile(r'\bmay\b|\bmight\b|\bpreferred\b|\ba plus\b|\bnice to have\b|\bsome positions\b|\bcertain positions\b', re.I)
-# Posting sentences about graduation, enrollment or degree level.
-EDU = re.compile(r"graduat|enrolled|enrollment|currently pursuing|pursuing a|final.year|rising|class of|returning (to|students?)|"
-                 r"expected (graduation|to graduate)|\bmaster['\u2019]?s\b|\bmasters? (degree|student|program|candidate)|"
-                 r"\bph\.?d\b|\bdoctora(l|te)\b|bachelor|undergrad", re.I)
 NEXT_DATA = re.compile(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', re.S)
 CLOSED = re.compile(r'this job has closed|no longer accepting applications', re.I)
 
@@ -177,26 +143,6 @@ def done_already(row, by_url, roles):
     return row['uk'] in by_url or (row['source'] != 'reapply' and bool(row['rk']) and row['rk'] in roles)
 
 
-def read_queue(path):
-    """The queue rows, with the owner's pending reapply requests (reapply.py) first."""
-    out = reapply.queue_rows()
-    asked = {r['uk'] for r in out}
-    try:
-        lines = open(path, encoding='utf-8', errors='ignore').read().splitlines()
-    except FileNotFoundError:
-        lines = []
-    for line in lines:
-        f = line.rstrip('\n').split('\t')
-        if len(f) < 10 or not f[0].strip().isdigit():
-            continue
-        uk = url_key(f[8] or f[5])
-        if uk in asked or not sources.is_on(f[7].strip()):  # a source the owner turned off: its rows are dropped
-            continue
-        out.append(dict(idx=int(f[0]), country=f[1], company=f[2], title=f[3], location=f[4], url=f[5],
-                        posted=f[6], source=f[7], uk=uk, rk=f[9]))
-    return out
-
-
 _jr_lock = threading.Lock()   # the pipeline screens on several threads: one Jobright request at a time, spaced out
 _jr_cache = {}                # job id -> (jobResult, html) for pages that loaded, so a listing is never fetched twice
 _jr_last = [0.0]
@@ -225,7 +171,7 @@ def is_bot_check(html):
 def fetch_jobright(url):
     """(jobResult, html) of a Jobright detail page; ({}, html) when it had no data; (None, None) for other URLs.
     Retries empty pages with a back-off, except a bot-check page (no retry, and for BOT_WINDOW seconds afterwards
-    every fetch makes one attempt only); a failure is noted in the cache (the batch `screen` uses that as a cooldown)."""
+    every fetch makes one attempt only)."""
     jid = job_id(url)
     if not jid:
         return None, None
@@ -251,7 +197,6 @@ def fetch_jobright(url):
         _jr_cache[jid] = (json.loads(nd.group(1))['props']['pageProps']['dataSource']['jobResult'], html)
         return _jr_cache[jid]
     except Exception:
-        cache_update(failed={jid: time.time()})
         return {}, html
 
 
@@ -277,16 +222,16 @@ def cache_lock():
 
 
 def cache_load():
-    """The cache as {'pages': {...}, 'failed': {...}}. Unreadable or malformed content reads as empty. The file is
+    """The cache as {'pages': {...}}. Unreadable or malformed content reads as empty. The file is
     parsed again only when it changed. The result is shared: do not modify it."""
     try:
         st = os.stat(CACHE)
     except OSError:
-        return {'pages': {}, 'failed': {}}
+        return {'pages': {}}
     key = (CACHE, st.st_mtime_ns, st.st_size)
     if _mem['key'] == key:
         return _mem['data']
-    data = {'pages': {}, 'failed': {}}
+    data = {'pages': {}}
     try:
         with open(CACHE, encoding='utf-8') as f:
             c = json.load(f)
@@ -299,26 +244,19 @@ def cache_load():
     return data
 
 
-def cache_update(page=None, failed=None):
-    """Merge page entries (job id -> entry) and failed-fetch times into the cache file (temp file + rename), dropping
-    old entries. Best effort: a file error is ignored."""
+def cache_update(pages):
+    """Merge page entries (job id -> entry) into the cache file (temp file + rename), dropping entries older than
+    CACHE_DAYS. Best effort: a file error is ignored."""
     tmp = CACHE + '.%d.tmp' % os.getpid()
     try:
         with cache_lock():
-            c = cache_load()
-            pages, fails = dict(c['pages']), dict(c['failed'])
-            pages.update(page or {})
-            fails.update(failed or {})
-            for jid in page or {}:
-                fails.pop(jid, None)
+            merged = dict(cache_load()['pages'], **pages)
             now = time.time()
-            num = (int, float)
-            pages = {k: v for k, v in pages.items()
-                     if isinstance(v, dict) and isinstance(v.get('ts'), num) and now - v['ts'] < CACHE_DAYS * 86400}
-            fails = {k: t for k, t in fails.items() if isinstance(t, num) and now - t < FAIL_COOLDOWN}
+            merged = {k: v for k, v in merged.items()
+                      if isinstance(v, dict) and isinstance(v.get('ts'), (int, float)) and now - v['ts'] < CACHE_DAYS * 86400}
             os.makedirs(os.path.dirname(CACHE), exist_ok=True)
             with open(tmp, 'w', encoding='utf-8') as f:
-                json.dump({'pages': pages, 'failed': fails}, f)
+                json.dump({'pages': merged}, f)
             os.replace(tmp, CACHE)
     except OSError:
         try:
@@ -331,11 +269,6 @@ def cached_page(jid):
     """The cache entry of a job id if it has page facts, else None (missing or malformed)."""
     e = cache_load()['pages'].get(jid)
     return e if isinstance(e, dict) and isinstance(e.get('facts'), dict) and e['facts'] else None
-
-
-def recently_failed(jid):
-    t = cache_load()['failed'].get(jid)
-    return isinstance(t, (int, float)) and time.time() - t < FAIL_COOLDOWN
 
 
 def texts_of(jr):
@@ -389,66 +322,25 @@ def decide(row, jr, grad, closed=False):
     return 'OK', gd or ''
 
 
-def edu_sentences(jr):
-    """The posting sentences that mention graduation, enrollment or degree level (whole short items, matching
-    sentences of long ones, no repeats, at most 6), for the caller to compare with the resume dates."""
-    out = []
-    for t in texts_of(jr):
-        parts = [t] if len(t) <= 220 else [x for x in re.split(r'(?<=[.;!?])\s+', t) if x]
-        out += [x[:220] for x in parts if EDU.search(x)]
-    return list(dict.fromkeys(out))[:6]
-
-
-def page_flags(jr, sentences, title):
-    flags = []
-    if GRAD_TITLE.search(title) and not UNDERGRAD.search(title):
-        if GRAD_TITLE.search(PHD_TITLE.sub('', title)):
-            flags.append('TITLE_MASTERS')
-        if PHD_TITLE.search(title):
-            flags.append('TITLE_PHD')
-    if sentences:
-        flags.append('EDU_SNIPPET')
-    if not texts_of(jr):
-        flags.append('NO_DATA')
-    return flags
-
-
-def screen_page(row, grad=None, batch=False):
-    """Screen one queue row: dict(status, verdict, reason, flags, sentences, company).
-    status OK: Jobright page read (from the cache, else fetched and cached); NO_DATA: the page had no listing data;
-    NOT_SCREENED: another source, or a reapply row (never screened). The rules run on every call.
-    batch: the whole-queue `screen` run does not fetch a page that failed within FAIL_COOLDOWN; it is NO_DATA."""
-    def res(status, verdict, reason, flags=None, sentences=(), company=''):
-        return dict(status=status, verdict=verdict, reason=reason, flags=flags, sentences=list(sentences), company=company)
-
+def screen_row(row, grad=None):
+    """Run the rules on one listing: decide()'s (verdict, reason). A Jobright page is read from the cache, else fetched
+    and cached; another source, or a reapply listing, is never screened."""
     if row['source'] == 'reapply':  # the owner chose to retry it: never screened out
-        return res('NOT_SCREENED', 'OK', 'reapply requested by the owner')
+        return 'OK', 'reapply requested by the owner'
     grad = grad if grad is not None else resume_grad()
     jid = job_id(row['url'])
     if not jid:
-        return res('NOT_SCREENED', *decide(row, None, grad))
+        return decide(row, None, grad)
     entry = cached_page(jid)
     if entry:
-        facts, closed, company = entry['facts'], bool(entry.get('closed')), str(entry.get('company') or '')
-    else:
-        if batch and recently_failed(jid):
-            return res('NO_DATA', *decide(row, {}, grad))
-        jr, html = fetch_jobright(row['url'])
-        facts = {k: jr[k] for k in FACT_KEYS if k in jr} if jr else {}
-        if not facts:
-            return res('NO_DATA', *decide(row, {}, grad))
-        closed, company = bool(CLOSED.search(html or '')), str(jobright_company(html).get('companyName') or '')
-        cache_update(page={jid: dict(facts=facts, closed=closed, company=company, ts=time.time())})
-    verdict, reason = decide(row, facts, grad, closed)
-    sentences = edu_sentences(facts)
-    return res('OK', verdict, reason, page_flags(facts, sentences, facts.get('jobTitle') or row['title']), sentences, company)
-
-
-def screen_row(row, grad=None):
-    """Run the rules on one queue row (Jobright rows are fetched or read from the cache, others pass): decide()'s
-    (verdict, reason)."""
-    r = screen_page(row, grad)
-    return r['verdict'], r['reason']
+        return decide(row, entry['facts'], grad, bool(entry.get('closed')))
+    jr, html = fetch_jobright(row['url'])
+    facts = {k: jr[k] for k in FACT_KEYS if k in jr} if jr else {}
+    if not facts:
+        return decide(row, {}, grad)
+    closed, company = bool(CLOSED.search(html or '')), str(jobright_company(html).get('companyName') or '')
+    cache_update({jid: dict(facts=facts, closed=closed, company=company, ts=time.time())})
+    return decide(row, facts, grad, closed)
 
 
 def record_ineligible(row, reason, run_log=''):
@@ -459,92 +351,3 @@ def record_ineligible(row, reason, run_log=''):
         cmd += ['--run-log', run_log, '--listing', '%s - %s' % (row['company'], row['title'])]
     r = subprocess.run(cmd, capture_output=True, text=True)
     return (r.stdout + r.stderr).strip()[-200:] if r.returncode else ''
-
-
-def cmd_screen(a):
-    grad = resume_grad()
-    if not grad:
-        print('WARNING: no "Expected graduation (default)" line in %s (the "Graduation range" line sets the earliest '
-              'date used); GRAD_DATE check is off' % portfolio.PROFILE)
-    by_url, _ = records()
-    roles = applied_roles()
-    skipped = []
-    for row in read_queue(a.queue):
-        if done_already(row, by_url, roles):
-            continue
-        r = screen_page(row, grad, batch=True)
-        verdict, reason = r['verdict'], r['reason']
-        print('%s\t%d\t%s\t%s\t%s' % (verdict, row['idx'], row['company'][:30], row['title'][:60], reason), flush=True)
-        if verdict != 'SKIP':
-            continue
-        skipped.append((row, reason))
-        if a.dry_run:
-            continue
-        err = record_ineligible(row, reason, a.run_log)
-        if err:
-            print('  record failed: ' + err)
-    print('\nscreened: %d skipped%s' % (len(skipped), ' (dry run, nothing recorded)' if a.dry_run else ''))
-
-
-def remaining(queue):
-    """Every queue row with no record yet (reapply rows first)."""
-    by_url, _ = records()
-    roles = applied_roles()
-    return [row for row in read_queue(queue) if not done_already(row, by_url, roles)]
-
-
-def fmt(row):
-    return '\t'.join(str(row[k]) for k in ('idx', 'country', 'company', 'title', 'location', 'url', 'uk', 'rk'))
-
-
-def cmd_next(a):
-    grad = resume_grad()
-    shown = failed = 0
-    for row in remaining(a.queue):
-        r = screen_page(row, grad)
-        if r['verdict'] == 'SKIP':
-            who = '%d\t%s\t%s' % (row['idx'], row['company'][:30], row['title'][:60])
-            err = '' if a.dry_run else ' '.join(record_ineligible(row, r['reason'], a.run_log).split())
-            if err:
-                failed += 1
-                print('RECORD_FAILED\t%s\t%s\t%s\t%s' % (who, row['url'], r['reason'], err), flush=True)
-            else:
-                print('SKIPPED\t%s\t%s%s' % (who, r['reason'], ' (dry run)' if a.dry_run else ''), flush=True)
-            continue
-        print('ROW\t' + fmt(row))
-        print('SCREEN\t%s\t%s' % (r['status'], r['reason']))
-        if r['status'] == 'OK':
-            print('FLAGS\t' + (','.join(r['flags']) or 'NONE'))
-            for t in r['sentences']:
-                print('SENTENCE\t' + t)
-        shown += 1
-        if shown >= a.n:
-            return
-    if not shown:
-        print('NONE: every queue row is recorded or skipped' +
-              ('; %d skipped row(s) could not be recorded (RECORD_FAILED above)' % failed if failed else ''))
-
-
-def cmd_remaining(a):
-    out = remaining(a.queue)
-    for row in out:
-        print(fmt(row))
-    print('remaining=%d capped=0' % len(out))
-
-
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    sub = ap.add_subparsers(dest='cmd', required=True)
-    p = sub.add_parser('screen'); p.add_argument('--queue', default=QUEUE); p.add_argument('--dry-run', action='store_true')
-    p.add_argument('--run-log'); p.set_defaults(fn=cmd_screen)
-    p = sub.add_parser('next'); p.add_argument('--queue', default=QUEUE); p.add_argument('--since')
-    p.add_argument('-n', type=int, default=1); p.add_argument('--run-log'); p.add_argument('--dry-run', action='store_true')
-    p.set_defaults(fn=cmd_next)
-    p = sub.add_parser('remaining'); p.add_argument('--queue', default=QUEUE); p.add_argument('--since')  # --since is ignored
-    p.set_defaults(fn=cmd_remaining)
-    a = ap.parse_args()
-    a.fn(a)
-
-
-if __name__ == '__main__':
-    main()

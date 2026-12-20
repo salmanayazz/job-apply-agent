@@ -2,7 +2,7 @@
 # Start the agent browser (the patched Firefox that browser.py's daemon runs on the VNC display, with the agent
 # profile; both set in .env, see scripts/config.py) if it is not already up, and wait until it answers. Safe to
 # run repeatedly. The first time it also downloads the Firefox engine and the Simplify add-on (browser.py setup).
-# The daemon is detached (its own session), so it survives the SSH session that started it.
+# The daemon is detached (its own session), so it outlives the process that started it.
 D="$(cd "$(dirname "$0")" && pwd)"
 cfg() { python3 "$D/../config.py" get "$1"; }
 PROFILE="$(cfg FIREFOX_PROFILE)"; VENV="$(cfg VENV)"; CACHE="$(cfg CACHE_DIR)"

@@ -237,7 +237,7 @@ def force_documents(plan, page):
     """A required file question that names a document we have on hand must be set to that file, whatever the answerer
     decided (it skipped, or called the file missing). Changes plan in place; returns the labels it changed."""
     import portfolio
-    import roles
+    import agents
     have, changed = portfolio.documents(), []
     for q in page['questions']:
         name = portfolio.document_for(q.get('label')) if q.get('type') == 'file' and q.get('required') else ''
@@ -247,7 +247,7 @@ def force_documents(plan, page):
         if a and a.action == 'set' and a.value == have[name]:
             continue
         if a is None:
-            a = roles.Answer(ref=q['id'], action='skip')
+            a = agents.Answer(ref=q['id'], action='skip')
             plan.answers.append(a)
         a.action, a.value, a.label, a.why = 'set', have[name], a.label or q.get('label', ''), 'rule: required %s slot' % name
         plan.problems = [p for p in plan.problems if norm(p.label) != norm(q.get('label'))]
@@ -260,9 +260,9 @@ def force_documents(plan, page):
 async def run_answerer(role, message, ctx):
     """Run the answerer once on a fresh context and return its typed output. Its requests count against the
     applicant's usage and never exceed what the applicant has left; its time never exceeds the run's time left."""
-    import roles
+    import agents
     deps = ctx.deps
-    requests, seconds = roles.LIMITS[role]
+    requests, seconds = agents.LIMITS[role]
     if deps.request_limit:  # keep two requests for the applicant's own final answer
         requests = min(requests, deps.request_limit - ctx.usage.requests - 2)
     seconds = min(seconds, seconds_left(deps) - RESERVE_SECONDS)
@@ -271,7 +271,7 @@ async def run_answerer(role, message, ctx):
     if seconds < MIN_ANSWERER_SECONDS:
         raise OutOfBudget('out of time for this run')
     model, settings = (deps.models[role], None) if role in deps.models else llm.model_for(role, deps.variant)
-    agent = roles.build_agent(role, model, settings, deps.variant)
+    agent = agents.build_agent(role, model, settings, deps.variant)
     limits = UsageLimits(request_limit=ctx.usage.requests + requests)
 
     async def go():

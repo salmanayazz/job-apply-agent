@@ -7,7 +7,8 @@
       "Read(./scripts/secrets/**)",
       "Edit(./scripts/secrets/**)",
       "Bash(*scripts/secrets*)",
-      "Bash(*job_host.env*)"
+      "Bash(*job_host.env*)",
+      "Bash(*notify.env*)"
     ]
   }
 }

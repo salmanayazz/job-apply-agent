@@ -555,7 +555,7 @@ def serve():
                         sys.modules.pop(m, None)
                     print('%s sources changed; command modules reloaded' % time.strftime('%H:%M:%S'), flush=True)
                 if _stamp(['browser.py']) != self_stamp:
-                    notes += ('note: browser.py changed since this browser daemon started; run `scripts/browser_interaction/browser.py restart` '
+                    notes += ('note: browser.py changed since this browser daemon started; run `scripts/browser/browser.py restart` '
                               'to use the new code (restarts Firefox: open tabs close, sign-ins stay)\n')
                 if sess is None or not sess.alive():
                     if sess is not None:

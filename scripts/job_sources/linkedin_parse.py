@@ -12,7 +12,7 @@ and presses Apply to reach the employer's own site.
 The list is read signed out on purpose: nothing here uses the owner's LinkedIn account, so listing reads cannot get
 it restricted. Per posting it also reads the public detail page and drops the ones whose only apply route is
 LinkedIn's own Easy Apply form (no employer form to fill) and the ones no longer accepting applications.
-Internship or co-op titles only, and software ones (the same filter as build_queue.py) unless --all-titles;
+Internship or co-op titles only, and software ones (the same filter as listing_filter.py) unless --all-titles;
 one row per company and title (LinkedIn lists a role once per city; the most recent is kept); that also keeps the number of
 detail reads, and so LinkedIn's rate limit (HTTP 429), down. 429s are retried with backoff; a source that still
 fails is reported on stderr. Detail reads stop at --max-minutes (default 12) or when LinkedIn keeps refusing them
@@ -40,7 +40,7 @@ PAUSE = 1.5             # seconds between search pages
 DETAIL_PAUSE = 4        # seconds between detail reads; LinkedIn throttles these sooner
 BACKOFF = (5, 15, 30)
 
-# Same title filter as build_queue.py (kept in step by hand: build_queue.py is a script, not imported here).
+# Same title filter as listing_filter.py (kept in step by hand: this parser runs on its own, without the records).
 SWE_RE = re.compile(r'software|\bswe\b|backend|back-end|front-?end|full.?stack|platform|infra|devops|'
                     r'\bsre\b|site reliability|reliability|devtool|dev tools|developer experience', re.I)
 # LinkedIn's internship filter (f_JT=I) is loose, mostly outside the US: full-time and new-grad jobs come through.

@@ -169,8 +169,8 @@ def model(messages, info):
     return ModelResponse(parts=[TextPart('done')])
 
 
-import roles  # noqa: E402
-agent = Agent(FunctionModel(model), **roles.history_kwargs())
+import agents  # noqa: E402
+agent = Agent(FunctionModel(model), **agents.history_kwargs())
 
 
 @agent.tool_plain

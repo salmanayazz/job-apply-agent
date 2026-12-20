@@ -87,8 +87,8 @@ Clone to `~/job-apps`; the prompts assume that path.
 ```sh
 ~/.local/bin/uv venv .venv --python /usr/bin/python3
 ~/.local/bin/uv pip install --python .venv/bin/python -r requirements.txt
-python3 scripts/browser_interaction/browser.py setup    # downloads Firefox
-scripts/browser_interaction/start_agent_browser.sh
+python3 scripts/browser/browser.py setup    # downloads Firefox
+scripts/browser/start_agent_browser.sh
 ```
 
 Then once, by hand over VNC:
@@ -97,7 +97,7 @@ Then once, by hand over VNC:
 - **Jobright**: log in to the Jobright site
 - **LinkedIn**: in the agent Firefox, sign in to LinkedIn. The LinkedIn source (`linkedin_parse.py`) reads listings signed out; the application subagent opens each LinkedIn job page in this browser and follows its Apply button to the employer's site, which LinkedIn shows only to a signed-in visitor. Turn the source off in the review UI while the browser is not signed in.
 - **NopeCHA**: download the extension. This will handle solving CAPTCHAs
-- **Discord**: run `python3 scripts/browser_interaction/chrome_cdp.py login` and sign in. This runs in chrome rather than Firefox
+- **Discord**: run `python3 scripts/browser/chrome_cdp.py login` and sign in. This runs in chrome rather than Firefox
 
 ### 5. Your files (`professional-portfolio/`)
 
@@ -179,49 +179,6 @@ systemctl --user daemon-reload && systemctl --user enable --now job-apps-ui
 ```
 
 Open `http://<vm>:8765` (no login; keep it on a private network).
-
-## Moving from Hermes
-
-Prompt files, side by side. Hermes (the old setup) reads `prompts/parent_prompt.md`, `prompts/application_prompt.md` and
-`prompts/resume_tailor_prompt.md`; they are kept as they were. The pipeline reads `prompts/navigator_prompt.md`,
-`prompts/pipeline_tailor_prompt.md`, `prompts/answerer_prompt.md` and `prompts/screener_prompt.md`. Plain `cdp_dom.py`
-prints the old Hermes report; `cdp_dom.py --refs` prints the one with refs that the pipeline uses.
-
-For an existing install that ran on Hermes Agent. Run these steps on the VM, in this order.
-
-1. **Save the Hermes skills before you remove Hermes.** The skills `vm-desktop-control` and `job-portal-applications`
-   exist only in the Hermes container. Copy them out and merge the rules that still apply into
-   `prompts/navigator_prompt.md` (site quirks go in `UI_EDGE_CASES.md`). Then remove their entry from `KNOWN_ISSUES.md`.
-2. **Disable the Hermes cron job, but keep it.** Two runners must never apply at the same time, since they share one
-   browser. Keep the job until the pipeline has run a full day cleanly.
-3. **Install the new dependencies** (from step 7):
-   ```sh
-   sudo apt install -y xdotool imagemagick
-   ~/.local/bin/uv pip install --python .venv/bin/python -r requirements.txt
-   ```
-4. **Restart the review UI** so it shows the Settings, Queue and Questions dialogs:
-   ```sh
-   systemctl --user restart job-apps-ui && curl -s localhost:8765/api/rounds | head -c 200
-   ```
-5. **Pause the pipeline, then set up the models.** Run `python3 scripts/agent/pipeline.py pause`, so it starts paused.
-   Then, in the UI's **Settings**, set the provider and API key, save, pick each role's model (dropdown) and effort, and press **Test** on the provider card.
-   The applicant needs both tool calling and image input. Optionally pick a stronger retry model under the applicant (see Retries below; its answerer uses it too). "Applicant context (tokens)" (default 200000) is how much of its own conversation the applicant keeps before older steps are summarized; the answerer starts fresh on every page and keeps less. Also write your preferences, your timezone and the digest hour (local time).
-6. **Try one listing by hand,** watching over VNC:
-   ```sh
-   python3 scripts/agent/pipeline.py screen-one <listing URL> --dry-run   # screen it, record nothing
-   python3 scripts/agent/pipeline.py apply-one <listing URL>              # tailor and apply
-   ```
-   Check the attempt in the UI: the posting, the resume uploaded, the answers and the outcome.
-7. **Install the service** (the unit file in step 7). It stays paused, so check that the **Queue** dialog fills from the
-   sources. Then resume it with **Resume** in the UI or `pipeline.py resume`. Follow it with
-   `journalctl --user -u job-apps-pipeline -f`.
-8. **Check that the digest works:** `python3 scripts/agent/pipeline.py digest` sends today's summary to Discord.
-9. **After one clean day,** delete the Hermes cron job and shut down the Hermes container.
-
-These were only tested on Windows with fake models, so check them on the VM:
-- the screen tools (`xdotool`, `import`)
-- real provider calls: whether each endpoint accepts the effort setting and the screenshots
-- `scripts/resume/resume_tailor_selftest.py`, which crashed on the Windows console before it finished
 
 ## Tests
 

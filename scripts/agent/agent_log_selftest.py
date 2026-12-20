@@ -23,7 +23,7 @@ def check(name, ok, detail=''):
     print(('PASS ' if ok else 'FAIL ') + name + ('' if ok else ' :: ' + str(detail)))
 
 
-class Done:  # stands in for roles.Result
+class Done:  # stands in for agents.Result
     def __init__(self, output=None, error=''):
         self.output, self.error, self.requests, self.tool_calls, self.seconds = output, error, 3, 2, 1.26
 
@@ -105,7 +105,7 @@ agent_log.PIPELINE_MAX = 2 * 1024 * 1024
 
 # a real run_role run: start, model text, tool calls, results, end
 try:
-    import roles  # noqa: E402
+    import agents  # noqa: E402
     from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart  # noqa: E402
     from pydantic_ai.models.function import FunctionModel  # noqa: E402
 except ImportError:
@@ -121,7 +121,7 @@ else:
             return ModelResponse(parts=[ToolCallPart('shell', {'cmd': 'echo gmail_otp.py: 998877'})])
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {'status': 'APPLIED', 'reason': 'fine'})])
 
-    r = roles.run_role('applicant', task, model=FunctionModel(model))
+    r = agents.run_role('applicant', task, model=FunctionModel(model))
     ev = jsonfile.read_jsonl(os.path.join(agent_log.role_dir('applicant'), r.log.split('/')[1] + '.jsonl'))
     kinds = [e['kind'] for e in ev]
     check('run_role returns its log reference', r.ok and r.log.startswith('applicant/'), r)
@@ -135,7 +135,7 @@ else:
     end = ev[-1]
     check('end carries the typed output and counts', end['ok'] and end['output']['status'] == 'APPLIED' and end['requests'] == 3, end)
     check('status idle and ok after the run', agent_log.role_status('applicant')['status'] == 'idle' and agent_log.role_status('applicant')['last_ok'])
-    r = roles.run_role('applicant', task, model=FunctionModel(lambda m, i: (_ for _ in ()).throw(RuntimeError('endpoint down'))))
+    r = agents.run_role('applicant', task, model=FunctionModel(lambda m, i: (_ for _ in ()).throw(RuntimeError('endpoint down'))))
     last = jsonfile.read_jsonl(os.path.join(agent_log.role_dir('applicant'), r.log.split('/')[1] + '.jsonl'))[-1]
     check('a failed run ends with its error', not r.ok and last['kind'] == 'end' and not last['ok'] and 'endpoint down' in last['error'], last)
 
