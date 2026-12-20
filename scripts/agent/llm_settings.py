@@ -239,7 +239,7 @@ def _positive(field, v, lo, hi):
 
 def set_pipeline(**fields):
     """paused, digest_hour (local), timezone (IANA name, '' = the system's), preferences, poll (a dict of source id -> minutes),
-    context_tokens (the applicant model's context window; history.py sizes the history and tools.py the shell output from it)."""
+    context_tokens (the applicant model's context window; history.py sizes its history from it)."""
     d = _saved()
     p = dict(d.get('pipeline') or {})
     for k, v in fields.items():

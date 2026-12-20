@@ -11,10 +11,17 @@ A service on the VM (the pipeline, step 7) that never stops:
 1. **Collects** listings from Simplify, Jobright, Discord and LinkedIn, each source on its own interval.
 2. **Screens** out closed or ineligible jobs (citizenship, clearance, no sponsorship, grad-only, graduation date, your preferences) and ones already applied to: fixed rules first, then an LLM.
 3. **Tailors** the resume per listing (an agent picks projects and bullets; output is a checked one-page PDF).
-4. **Applies**: an agent drives a browser on a VNC desktop, runs Simplify autofill, fixes every field, submits.
+4. **Applies**: agents drive a browser on a VNC desktop, run Simplify autofill, fix every field, and submit once every required answer is checked.
 5. **Records** the outcome, answers and page snapshots, and posts a daily digest to Discord. When it needs a fact it does not have, it asks you.
 
-Each role (screener, tailor, applicant, and the applicant's helper, the answerer) uses the LLM you choose, from any provider. The applicant navigates (listing, sign-in, next page, submit, records) and sets the fields; on each form page its `decide_answers` tool has the answerer decide every answer in a fresh, small context with no browser, the applicant sets them on the page by element refs, and its `check_answers` tool (plain code) checks that the page shows what was decided. A review UI (port 8765) shows every
+Each role uses the LLM you choose, from any provider. The **applicant** is a thin lead (worth your best model) that never
+touches the page itself: it picks and tailors the resume (the **tailor**), and hands each step to a cheaper helper.
+The **navigator** opens the listing, signs in, reads email codes and moves between pages. On each form page the
+**scout** lists the questions and marks each required or optional, the **decider** answers the required ones from your
+profile, resume and the posting (marking each sure or unsure), and the **filler** sets them; plain code then checks
+that the page shows what was decided, and Submit stays locked until it does. No agent has a shell or file access: each
+gets only typed tools (browser actions, resume edits), every URL and value goes through checks, secrets are removed
+from what they read, and every role has its own time, request and tool-call limits. A review UI (port 8765) shows every
 attempt, the queue and your open questions, sets the models and limits, and lets you re-queue a job or mark ones you
 applied to by hand.
 
@@ -35,7 +42,7 @@ You need:
 
 ```sh
 sudo apt install -y openssh-server curl python3 poppler-utils xfce4 xfce4-goodies dbus-x11 \
-    tigervnc-standalone-server tigervnc-tools xdotool imagemagick
+    tigervnc-standalone-server tigervnc-tools
 wget -qO /tmp/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb && sudo apt install -y /tmp/chrome.deb
 curl -LsSf https://astral.sh/uv/install.sh | sh
 curl --proto '=https' --tlsv1.2 -fsSL https://drop-sh.fullyjustified.net | sh && mv tectonic ~/.local/bin/
@@ -114,7 +121,6 @@ Fill in the files copied in step 3; each `.example` explains its lines. Check wi
 The pipeline runs on the VM itself, as one systemd user service. It needs no other host.
 
 ```sh
-sudo apt install -y xdotool imagemagick                       # the agent's screen tools
 ~/.local/bin/uv pip install --python .venv/bin/python -r requirements.txt   # includes pydantic-ai-slim
 mkdir -p ~/.config/systemd/user && cat > ~/.config/systemd/user/job-apps-pipeline.service <<'EOF'
 [Unit]
@@ -136,7 +142,7 @@ systemctl --user daemon-reload && systemctl --user enable --now job-apps-pipelin
 
 Then, in the review UI (step 8), open **Settings**: choose the one provider all roles share
 (Anthropic, OpenAI, Gemini, or any OpenAI-compatible endpoint such as vLLM or Ollama through its base URL) and its API key,
-save, then pick the model and effort of each role (screener, tailor, applicant, answerer; the answerer follows the applicant until you change it) from the dropdowns (filled from the endpoint's model list), and press **Test** on the provider card (it lists the models, then runs one tool call and one image per model: the applicant needs both). Write your
+save, then pick the model and effort of each role (screener, tailor, applicant, and its helpers navigator, scout, decider and filler; a helper left unset follows the applicant) from the dropdowns (filled from the endpoint's model list), and press **Test** on the provider card (it lists the models, then runs one tool call and one image per model: the applicant, scout and filler need both). Write your
 preferences (what the screener should avoid), your timezone and the digest hour (local time). The pipeline starts working at once;
 **Pause** stops screening and applying (sources keep being read).
 
@@ -178,7 +184,16 @@ EOF
 systemctl --user daemon-reload && systemctl --user enable --now job-apps-ui
 ```
 
-Open `http://<vm>:8765` (no login; keep it on a private network).
+Open `http://<vm>:8765` (no login; keep it on a private network). Change requests (POST, DELETE) are accepted only
+from the page itself or from tools that send no Origin header (curl, scripts).
+
+### 9. First run
+
+1. Press **Pause** in the UI before the first listing is applied to, and check Settings: the provider **Test** passes
+   for every model you picked.
+2. Run the tests (below); the browser tests use their own throwaway Firefox, so they are safe with the service running.
+3. Press **Resume** and watch the first application in **Logs**: each helper's run is listed under its own role.
+4. Answer anything under **Questions**; each answer is added to `applicant_profile.txt` and the listing is queued again.
 
 ## Tests
 

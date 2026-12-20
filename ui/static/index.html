@@ -145,7 +145,7 @@ dialog.huge{width:min(1100px,97vw);max-height:94vh;overflow:auto}
   <div class="card"><h4>Pipeline</h4>
     <div class="row"><label for="p-prefs">Preferences</label><textarea id="p-prefs" rows="4" placeholder="What to avoid or prefer, in your own words (the screener reads this)"></textarea></div>
     <div class="row"><label for="p-tz">Timezone</label><input id="p-tz" list="tz-list" placeholder="e.g. America/Vancouver" title="Decides what a day is: one company a day, the daily round, the digest"><datalist id="tz-list"></datalist><label for="p-digest" style="width:auto">Digest hour (local)</label><input id="p-digest" type="number" min="0" max="23"></div>
-    <div class="row"><label for="p-ctx">Applicant context (tokens)</label><input id="p-ctx" type="number" min="20000" max="1000000" step="10000" title="The applicant model's context window, in tokens. It sizes the history: old tool outputs are cut once it passes half the window, older steps are summarized at three quarters, and one command's output is limited to a tenth. Set it to what the model supports; a window larger than the model's overflows it."></div>
+    <div class="row"><label for="p-ctx">Applicant context (tokens)</label><input id="p-ctx" type="number" min="20000" max="1000000" step="10000" title="The applicant model's context window, in tokens. It sizes the history: old tool outputs are cut once it passes half the window, older steps are summarized at three quarters. Helpers have short fixed limits instead. Set it to what the model supports; a window larger than the model's overflows it."></div>
     <div class="row"><span id="p-state" class="pipe-state"></span><button id="p-toggle"></button></div>
   </div>
   <div id="st-msg"></div>
