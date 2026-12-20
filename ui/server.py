@@ -68,6 +68,18 @@ class H(BaseHTTPRequestHandler):
                         'host': self.headers.get('Host'), 'client': self.client_address[0]})
         return True
 
+    def cross_site(self):
+        """True (and a 403 sent) when a browser says a change request came from another site: its Origin must be this
+        address (same host and port as the Host header) and Sec-Fetch-Site, when sent, same-origin. Scripts and curl
+        send neither header and pass."""
+        origin, site = self.headers.get('Origin'), (self.headers.get('Sec-Fetch-Site') or '').lower()
+        own = (self.headers.get('Host') or '').strip().lower()
+        if (site in ('', 'same-origin', 'none')
+                and (origin is None or (urlsplit(origin).netloc.lower() == own and own))):
+            return False
+        self.send(403, {'error': 'change requests must come from this page', 'origin': origin})
+        return True
+
     def send(self, code, body, ctype='application/json', extra=None):
         if isinstance(body, (dict, list)) or body is None:
             body = json.dumps(body, ensure_ascii=False).encode()
@@ -148,7 +160,7 @@ class H(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(n) or b'{}')
 
     def do_POST(self):
-        if self.refuse():
+        if self.refuse() or self.cross_site():
             return
         path = urlsplit(self.path).path
         try:
@@ -195,7 +207,7 @@ class H(BaseHTTPRequestHandler):
             return self.send(400, {'error': str(e)})
 
     def do_DELETE(self):
-        if self.refuse():
+        if self.refuse() or self.cross_site():
             return
         path = urlsplit(self.path).path
         try:

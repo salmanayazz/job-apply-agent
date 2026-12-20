@@ -367,6 +367,25 @@ try:
 except urllib.error.HTTPError as e:
     check('a foreign Host header gets 403', e.code == 403)
 
+
+def post_from(headers):
+    req = urllib.request.Request(base + '/api/pipeline/pause', b'{}', dict({'Content-Type': 'application/json'}, **headers),
+                                 method='POST')
+    try:
+        return urllib.request.urlopen(req).status
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
+own = '127.0.0.1:%d' % port
+check('a change request from another site gets 403',
+      post_from({'Origin': 'https://evil.example'}) == 403
+      and post_from({'Origin': 'http://' + own, 'Sec-Fetch-Site': 'cross-site'}) == 403
+      and post_from({'Origin': 'http://127.0.0.1:1'}) == 403)
+check('a change request from this page, or with no Origin (curl), is accepted',
+      post_from({'Origin': 'http://' + own, 'Sec-Fetch-Site': 'same-origin'}) == 200 and post_from({}) == 200)
+call('POST', '/api/pipeline/resume')
+
 # agent logs: status, runs, incremental events, pipeline log, no path traversal
 import agent_log  # noqa: E402
 rl = agent_log.RunLog('tailor', 'Company: Acme\nRole: SWE Intern\nURL key: https://x.test/1', 'test-model')
