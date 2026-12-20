@@ -20,7 +20,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) 
 import config  # noqa: E402  (every scripts/ subfolder on sys.path, .env read)
 import jsonfile  # noqa: E402
 
-ROLES = ('screener', 'tailor', 'applicant')
+ROLES = ('screener', 'tailor', 'applicant')  # the run logs the UI lists (the tailor's older logs; it now logs inside the applicant's)
+HELPER_ROLES = ('navigator', 'scout', 'decider', 'filler')  # logged inside the applicant's run; their own logs only from selftests
 KEEP = 300                 # newest logs kept per role
 STALE_SECONDS = 20 * 60    # a running log not written for this long means the process died
 TRIM = 2000                # characters kept per text field
@@ -35,7 +36,7 @@ def root():
 
 
 def role_dir(role):
-    if role not in ROLES:
+    if role not in ROLES + HELPER_ROLES:
         raise ValueError('unknown role: %r' % (role,))
     return os.path.join(root(), role)
 
@@ -58,8 +59,14 @@ SECRET_LABEL_RX = re.compile(r'--label[ =]+["\']?[^"\'|;&]*(pass|secret|code|tok
 
 
 def scrub(text, one_time=False):
-    """Text with the API key, webhook URLs and (one_time: output of a mail-code command) codes and links removed."""
+    """Text with every known secret (guard.py), webhook URLs and (one_time: output of a mail-code command) codes and
+    links removed."""
     text = str(text)
+    try:
+        import guard
+        text = guard.scrub(text)
+    except Exception:
+        pass
     try:
         import llm_settings
         key = llm_settings.key_value()
@@ -165,7 +172,8 @@ class RunLog:
 
     def node(self, node, agent=''):
         """Log what a graph node of a Pydantic AI run holds: the model's text and tool calls, or the tool results.
-        agent: the helper agent that ran it (the answerer); its events are tagged [agent] in the same transcript."""
+        agent: the helper that ran it (navigator, tailor, scout, decider, filler); its events are tagged [agent] in the
+        same transcript."""
         tag = '[%s] ' % agent if agent else ''
         try:
             parts = getattr(getattr(node, 'model_response', None), 'parts', None)
@@ -175,7 +183,7 @@ class RunLog:
                     self.event('model_text', text=tag + trim(scrub(p.content)))
                 elif kind == 'ToolCallPart':
                     args = p.args_as_dict()
-                    one_time = 'gmail_otp' in str(args.get('cmd', ''))
+                    one_time = p.tool_name == 'email_code'
                     self.calls[p.tool_call_id] = (p.tool_name, one_time)
                     self.event('tool_call', name=tag + p.tool_name,
                                args={k: trim(scrub_cmd(v) if isinstance(v, str) else scrub(_text(v))) for k, v in args.items()})

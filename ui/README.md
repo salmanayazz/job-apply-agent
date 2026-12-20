@@ -10,9 +10,9 @@ Standard library only; nothing to install.
 ## Where the data comes from
 The run writes it; this UI only reads it, plus the review fields and reapply requests.
 - `~/run_logs/applications/<id>/` (env `JOB_APPS_RECORDS`), one folder per attempt, written by `scripts/tracking/attempt.py`:
-  `meta.json`, `posting.html` + `posting.txt` (the agent's `attempt.py posting`), `resume.pdf` (copied from the upload the
+  `meta.json`, `posting.html` + `posting.txt` (the navigator's save_posting tool), `resume.pdf` (copied from the upload the
   answers log names when the outcome is recorded). `<id>` = `<start, compact ISO>_<12 hex of sha1(url key)>`.
-  - `budget.py start --listing URL --name "Company - role" --run-log FILE` creates it.
+  - `attempt.begin_listing` (the pipeline, before the applicant runs) creates it.
   - `record.py write` (any status but PENDING) finishes it. A listing that was never started (a prescreen skip) gets a
     folder of its own at that point.
 - `~/run_logs/answers/*.jsonl`: the answers (`meta.answers_file` points to one).

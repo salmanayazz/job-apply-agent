@@ -1,285 +1,196 @@
 #!/usr/bin/env python3
-"""The tools the pipeline's agents can call. Plain functions: Pydantic AI reads each docstring as the tool's description.
+"""What every agent tool shares: the listing's state, running browser commands and helper scripts, the clock, images.
 
-  shell(cmd, timeout)        run a shell command in the repo (guarded, output trimmed)
-  view_image(path)           look at a PNG or JPEG file
-  screen_shot()              screenshot of the VNC desktop
-  screen_click(x, y)         click at desktop pixel x, y
-  screen_key(keys)           press a key or combination (xdotool names, e.g. Return, ctrl+a)
-  screen_type(text)          type text where the focus is
-  decide_answers(...)        (applicant only, form.py) has the answerer agent decide the answers on a form page
-  check_answers()            (applicant only, form.py) checks in code that the page shows them
+No agent gets a shell or a file tool. Each tool is a typed function (browser_tools.py, resume_tools.py, applicant.py)
+that runs a fixed command with arguments checked in code; every result passes through guard.scrub and is trimmed.
 
-The desktop tools need xdotool and ImageMagick (`import`) and act on config.DISPLAY. Per-role sets are in TOOLSETS.
+  Listing   one listing's state, shared by the applicant and its helpers (sites visited, screenshots, the page plan,
+            sessions, the 15 minute clock, counters)
+  Run       the deps of one agent run: the Listing, the role, and the brief a helper may act on
+  browse(L, script, *args)   run a browser command (cdp_act, cdp_dom, ...) through the daemon; (exit code, text)
+  script(L, name, *args)     run a helper script with a fixed argv, no shell; (exit code, text)
 """
+import collections
+import dataclasses
 import os
 import re
-import shlex
-import shutil
 import subprocess
 import sys
-import tempfile
+import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # scripts/
 import config  # noqa: E402  (every scripts/ subfolder on sys.path, .env read)
 config.use_venv()
+import guard  # noqa: E402
 
-MAX_OUT = 40000  # most characters of a command's output shown (the start and the end); output_limit() lowers it for small windows
+MAX_OUT = 12000          # characters of one tool result
 MAX_IMAGE = 8 * 1024 * 1024
-# Commands that must never run, and anything that names the secrets folder or the files that hold keys.
-BLACKLIST = ('sudo', 'mkfs', 'shutdown', 'reboot', 'poweroff', 'dd if=', 'rm -rf /')
-SECRET_RX = re.compile(r'(^|[\s/\\\'"=:~])(scripts[/\\])?secrets([/\\\s\'"]|$)|job_host\.env|llm_keys\.env|(^|[\s/\\\'"=])\.env(\s|$|[\'"])', re.I)
+LISTING_MINUTES = 15     # the per-listing clock (starts once the resume is chosen)
+STATE_LINE = re.compile(r'^-> (\S+) \|', re.M)
 
 
-def guard(cmd):
-    """None when the command may run, else the reason it is refused."""
-    low = (cmd or '').lower()
-    for b in BLACKLIST:
-        if b in low:
-            return 'refused: the command contains %r' % b
-    if SECRET_RX.search(cmd or ''):
-        return 'refused: the secrets folder and key files are off limits'
-    return None
-
-
-def scratch_file(prefix, suffix='', keep=50):
-    """A new, uniquely named empty file in the scratch folder (config.SCRATCH); the oldest files with the same prefix
-    are deleted so that at most `keep` remain. Returns its path ('' if it cannot be made)."""
-    try:
-        os.makedirs(config.SCRATCH, exist_ok=True)
-        old = sorted((os.path.join(config.SCRATCH, f) for f in os.listdir(config.SCRATCH) if f.startswith(prefix)), key=os.path.getmtime)
-        for f in old[:max(0, len(old) - keep + 1)]:
-            try:
-                os.remove(f)
-            except OSError:
-                pass
-        fd, path = tempfile.mkstemp(prefix=prefix, suffix=suffix, dir=config.SCRATCH)
-        os.close(fd)
-        return path
-    except OSError:
-        return ''
-
-
-def save_full(text):
-    """Save text to a new scratch file; its path ('' if it cannot be written)."""
-    path = scratch_file('out_', '.txt')
-    try:
-        with open(path, 'w', encoding='utf-8') as f:
-            f.write(text)
-        return path
-    except OSError:
-        return ''
-
-
-def output_limit(window=None):
-    """The most characters of one command's output to show: a tenth of the model's context window (about four
-    characters a token), at most MAX_OUT. No window given: MAX_OUT."""
-    return MAX_OUT if not window else max(2000, min(MAX_OUT, int(window * 4 * 0.1)))
-
-
-def trim(text, limit=MAX_OUT, label='output', save=True):
-    """text, or its start and end when longer than limit, saying how much was cut and, with save, where the full text
-    is saved (label names what it is: stdout or stderr)."""
+def trim(text, limit=MAX_OUT):
+    """text, or its start and end when longer than limit, saying how much was cut."""
+    text = str(text or '')
     if len(text) <= limit:
         return text
     h = limit // 2
-    path = save_full(text) if save else ''
-    where = '; full %s in %s' % (label, path) if path else ''
-    return '%s\n... [%d of %d characters cut%s] ...\n%s' % (text[:h], len(text) - limit, len(text), where, text[-h:])
+    return '%s\n... [%d of %d characters cut] ...\n%s' % (text[:h], len(text) - limit, len(text), text[-h:])
 
 
-def run(cmd, timeout=120, limit=MAX_OUT, save=True):
-    """Run cmd (a string for bash, or an argv list run without a shell) in the repo.
-    Returns (stdout, stderr, exit code); the code is None and stderr says why when it timed out or could not start.
-    save: keep the full text of an output that is cut in a scratch file."""
-    timeout = max(1, min(int(timeout or 120), 900))
-    argv = ['bash', '-c', cmd] if isinstance(cmd, str) else list(cmd)
+def run_argv(argv, timeout=120):
+    """Run argv without a shell in the repo: (stdout, stderr, exit code); code None when it timed out or could not start."""
     try:
-        p = subprocess.run(argv, cwd=config.REPO, capture_output=True, text=True, timeout=timeout,
-                           env=dict(os.environ, DISPLAY=config.DISPLAY), errors='replace')
+        p = subprocess.run([str(a) for a in argv], cwd=config.REPO, capture_output=True, text=True,
+                           timeout=max(1, min(int(timeout), 900)), errors='replace')
     except subprocess.TimeoutExpired as e:
         out = e.stdout or ''
-        return trim(out if isinstance(out, str) else out.decode(errors='replace'), limit, 'stdout', save), 'timed out after %ds' % timeout, None
+        return out if isinstance(out, str) else out.decode(errors='replace'), 'timed out after %ds' % timeout, None
     except OSError as e:
         return '', 'cannot run %s: %s' % (argv[0], e), None
-    return trim(p.stdout or '', limit, 'stdout', save), (p.stderr or '').strip(), p.returncode
+    return p.stdout or '', (p.stderr or '').strip(), p.returncode
 
 
-def format_run(out, err, code, limit=MAX_OUT, save=True):
-    """The text a shell tool returns: stdout (already trimmed by run), then stderr and the exit code."""
-    if code is None:
-        return (out + '\n' if out else '') + '[%s]' % err
-    return out + (('\n[stderr]\n' + trim(err, limit, 'stderr', save)) if err else '') + '\n[exit %d]' % code
+def default_browser(script, argv, timeout=None):
+    import browser
+    return browser.dispatch(script, [str(a) for a in argv], timeout)
 
 
-def run_shell(cmd, timeout=120, limit=MAX_OUT):
-    """Run cmd with bash in the repo; returns the output and the exit code as text. limit: characters kept."""
-    why = guard(cmd)
-    return why or format_run(*run(cmd, timeout, limit), limit)
+def default_runner(argv, timeout=120):
+    return run_argv(argv, timeout)
 
 
-# Characters that chain or redirect commands; a token made only of them (outside quotes) is refused.
-SHELL_PUNCT = '();<>|&'
+@dataclasses.dataclass
+class Listing:
+    """One listing's state while the applicant works on it."""
+    row: dict = dataclasses.field(default_factory=dict)  # the listing (company, title, country, url, uk, rk, ...)
+    run_log: str = ''
+    variant: str = ''                # 'retry': the applicant and its helpers use the retry models
+    models: dict = dataclasses.field(default_factory=dict)  # role -> model, replacing the configured one (selftests)
+    log: object = None               # agent_log.RunLog of the applicant's run
+    browser: object = None           # browser(script, argv, timeout) -> (exit code, text)
+    runner: object = None            # runner(argv, timeout) -> (stdout, stderr, exit code)
+    deadline: float = 0              # time.monotonic() at which the whole run ends (0: none)
+    clock: float = 0                 # time.monotonic() when the 15 minute clock started (0: not yet)
+    visited: set = dataclasses.field(default_factory=set)      # sites (registrable domains) opened in this listing
+    shots: dict = dataclasses.field(default_factory=dict)      # shot id -> {url, y, tab, n}
+    actions: int = 0                 # browser actions so far (a screenshot is stale once another action ran)
+    cookies_cleared: set = dataclasses.field(default_factory=set)
+    email_runs: int = 0
+    captcha_waits: set = dataclasses.field(default_factory=set)
+    simplified: set = dataclasses.field(default_factory=set)   # page keys Simplify ran on
+    graduation: str = ''             # the date chosen for this application
+    resume_pdf: str = ''             # the resume PDF to upload
+    tailor: str = ''                 # what the tailor did
+    page: object = None              # form.PageState of the form page being filled
+    pages: int = 0                   # form pages seen
+    answered: list = dataclasses.field(default_factory=list)   # [page, label, value] set so far
+    rulings: dict = dataclasses.field(default_factory=dict)    # question label (normalized) -> (action, value) the applicant ruled
+    sessions: dict = dataclasses.field(default_factory=dict)   # session name -> Session
+    submit_ok: bool = False          # the applicant approved Submit (the navigator may press it)
+    pending: bool = False            # the PENDING record is written
+    requests: int = 0                # model requests of the helpers so far
+    counts: collections.Counter = dataclasses.field(default_factory=collections.Counter)  # capped calls: navigate, filler-N, validate
 
 
-def is_python(arg0):
-    """True for python, python3 or the python of this venv."""
-    if arg0 in ('python', 'python3'):
-        return True
-    p = os.path.realpath(os.path.expanduser(arg0))
-    return p in {os.path.realpath(x) for x in (sys.executable, *(os.path.join(config.VENV, 'bin', n) for n in ('python', 'python3')))}
+@dataclasses.dataclass
+class Session:
+    """A helper's run the applicant can continue with ask()."""
+    role: str
+    messages: list
+    output: object = None
+    asks: int = 0
+    page: int = 0
 
 
-def in_secrets(arg):
-    """True when an argument names the secrets folder or a key file: by its text, or by the path it resolves to."""
-    for part in {arg, arg.split('=', 1)[-1]}:
-        if SECRET_RX.search(part):
-            return True
-        try:
-            path = os.path.realpath(os.path.join(config.REPO, os.path.expanduser(part)))
-        except (ValueError, OSError):  # text that is no path at all
-            continue
-        secrets = os.path.realpath(config.SECRETS_DIR)
-        if path == secrets or path.startswith(secrets + os.sep):
-            return True
-    return False
+@dataclasses.dataclass
+class Run:
+    """The deps of one agent run."""
+    listing: Listing
+    role: str
+    brief: object = None             # filler: form.Brief; scout: the question ids it may reveal
 
 
-def restricted_argv(cmd, scripts):
-    """(argv, None) when cmd is `python <script> args` for one of the scripts, else (None, reason). scripts maps a script
-    file name to the first arguments it may be given (None: anything). The command is split like a shell would but is
-    never run by one, so quoting, globs, `;`, `$()` and the like are plain text."""
-    why = guard(cmd)
-    if why:
-        return None, why
+def listing_of(ctx):
+    d = ctx.deps
+    return d.listing if isinstance(d, Run) else d
+
+
+# ---- the clock --------------------------------------------------------------------------------------------------------
+
+def start_clock(L):
+    if not L.clock:
+        L.clock = time.monotonic()
+
+
+def minutes_used(L):
+    return (time.monotonic() - L.clock) / 60 if L.clock else 0.0
+
+
+def clock_state(L):
+    """OK, WARN (80% used) or OVER."""
+    m = minutes_used(L)
+    return 'OVER' if m >= LISTING_MINUTES else 'WARN' if m >= LISTING_MINUTES * 0.8 else 'OK'
+
+
+def clock_line(L):
+    if not L.clock:
+        return 'time: the 15 minute clock starts once the resume is chosen'
+    s = clock_state(L)
+    extra = {'WARN': ': finish cleanly, no more exploring', 'OVER': ': stop now and return FAILED "15 minute limit: <step>"'}.get(s, '')
+    return 'time: %.1f of %d minutes used (%s%s)' % (minutes_used(L), LISTING_MINUTES, s, extra)
+
+
+def seconds_left(L):
+    left = (L.deadline - time.monotonic()) if L.deadline else 1e9
+    if L.clock:  # a little past the clock, so the applicant can still record the outcome
+        left = min(left, L.clock + LISTING_MINUTES * 60 + 120 - time.monotonic())
+    return left
+
+
+# ---- running commands -------------------------------------------------------------------------------------------------
+
+def note_url(L, text):
+    """Add the site of every page a browser command ended on to the sites visited."""
+    for url in STATE_LINE.findall(text or ''):
+        host = guard.host_of(url)
+        if host and not guard.PRIVATE_HOST.match(host):
+            L.visited.add(guard.site_of(host))
+
+
+def browse(L, script, *args, timeout=None):
+    """Run a browser command; (exit code, scrubbed text). Every command counts as an action (screenshots go stale)."""
+    t = timeout or 60
+    t = max(5, min(t, seconds_left(L))) if L.deadline or L.clock else t
     try:
-        lex = shlex.shlex(cmd, posix=True, punctuation_chars=SHELL_PUNCT)
-        lex.whitespace_split = True
-        argv = list(lex)
-    except ValueError as e:
-        return None, 'refused: cannot read the command (%s)' % e
-    if any(set(a) <= set(SHELL_PUNCT) for a in argv):
-        return None, 'refused: no pipes, redirects, `;`, `&` or substitution: one command only'
-    if len(argv) < 2 or not is_python(argv[0]) or argv[1].startswith('-'):
-        return None, 'refused: only `python <script> ...` is allowed'
-    target = os.path.realpath(os.path.join(config.REPO, os.path.expanduser(argv[1])))
-    name = next((n for n in scripts if target == os.path.realpath(config.script(n))), None)
-    if not name:
-        return None, 'refused: only %s may be run' % ', '.join(scripts)
-    if scripts[name] is not None and (len(argv) < 3 or argv[2] not in scripts[name]):
-        return None, 'refused: %s only takes %s as its first argument' % (name, '/'.join(scripts[name]))
-    if any(in_secrets(a) for a in argv[1:]):
-        return None, 'refused: the secrets folder and key files are off limits'
-    return [argv[0], target] + [os.path.expanduser(a) if a.startswith('~') else a for a in argv[2:]], None
+        code, out = (L.browser or default_browser)(script, list(args), t)
+    except Exception as e:
+        code, out = 1, 'ERROR: %s' % e
+    if script != 'cdp_dom' and args and args[0] not in ('look', 'at', 'focus', 'tabs', 'href', 'has-link'):
+        L.actions += 1
+    note_url(L, out)
+    return code, guard.scrub(out or '')
 
 
-def shell_tool(limit=MAX_OUT):
-    """The shell tool, showing at most `limit` characters of a command's output."""
-    def shell(cmd: str, timeout: int = 120) -> str:
-        """Run a shell command (bash, in the job-apps folder) and return its output and exit code. Each call is a fresh
-        shell, so set variables and `cd` inside the same command. timeout is in seconds (default 120, at most 900).
-        A long output is cut in the middle and the full text is saved to the file named in the cut note; read part of
-        it with `sed -n 'START,ENDp' FILE` or `tail -c`."""
-        return run_shell(cmd, timeout, limit)
-    return shell
+def script(L, name, *args, timeout=120):
+    """Run a helper script (a file name config.script finds) with fixed arguments; (exit code, scrubbed text)."""
+    out, err, code = (L.runner or default_runner)([sys.executable, config.script(name)] + [str(a) for a in args], timeout)
+    text = (out or '') + (('\n' + err) if err else '')
+    return (code if code is not None else 1), guard.scrub(text)
 
 
-shell = shell_tool()
-
-
-def restricted_shell(scripts, what):
-    """A shell tool that only runs `python <script> ...` for the scripts (see restricted_argv); `what` says which in words."""
-    def shell(cmd: str, timeout: int = 60) -> str:
-        argv, why = restricted_argv(cmd, scripts)
-        return why or format_run(*run(argv, timeout, save=False), save=False)
-    shell.__doc__ = 'Run a shell command and return its output and exit code. Only %s is allowed.' % what
-    return shell
-
+# ---- images -----------------------------------------------------------------------------------------------------------
 
 def image_result(data, media_type, note):
-    """Return an image to the model. It goes in a separate user message, not in the tool result, because some
-    providers reject images inside tool results."""
+    """An image for the model. It goes in a separate user message, since some providers reject images in tool results."""
     from pydantic_ai import BinaryContent, ToolReturn
     return ToolReturn(return_value=note, content=[BinaryContent(data=data, media_type=media_type)])
 
 
-def view_image(path: str):
-    """Look at an image file (PNG or JPEG), for example a screenshot saved by cdp_act.py shot."""
-    why = guard(path)
-    if why:
-        return why
-    p = os.path.expanduser(path)
-    if not os.path.isfile(p):
-        return 'error: no such file: %s' % path
-    if os.path.getsize(p) > MAX_IMAGE:
-        return 'error: the image is larger than %d MB' % (MAX_IMAGE // 1048576)
-    ext = os.path.splitext(p)[1].lower()
-    if ext not in ('.png', '.jpg', '.jpeg'):
-        return 'error: only PNG and JPEG files can be viewed'
-    with open(p, 'rb') as f:
-        return image_result(f.read(), 'image/png' if ext == '.png' else 'image/jpeg', 'image attached: %s' % os.path.basename(p))
-
-
-def _xdo(*args):
-    exe = shutil.which('xdotool')
-    if not exe:
-        return 'error: xdotool is not installed (sudo apt install xdotool)'
-    p = subprocess.run([exe] + [str(a) for a in args], capture_output=True, text=True, timeout=30,
-                       env=dict(os.environ, DISPLAY=config.DISPLAY))
-    return 'ok' if p.returncode == 0 else 'error: ' + (p.stderr or p.stdout).strip()[-200:]
-
-
-def screen_shot():
-    """Screenshot of the whole VNC desktop (the browser and any dialog over it)."""
-    exe = shutil.which('import')
-    if not exe:
-        return 'error: ImageMagick is not installed (sudo apt install imagemagick)'
-    out = scratch_file('screen_', '.png', keep=10)
-    if not out:
-        return 'error: cannot write the screenshot file in ' + config.SCRATCH
-    p = subprocess.run([exe, '-window', 'root', out], capture_output=True, text=True, timeout=30,
-                       env=dict(os.environ, DISPLAY=config.DISPLAY))
-    if p.returncode or not os.path.getsize(out):
-        return 'error: screenshot failed: ' + p.stderr.strip()[-200:]
+def image_file(path, note):
     try:
-        with open(out, 'rb') as f:
-            return image_result(f.read(), 'image/png', 'screenshot attached')
-    finally:
-        os.remove(out)
-
-
-def screen_click(x: int, y: int) -> str:
-    """Left-click at pixel x, y of the desktop screenshot."""
-    return _xdo('mousemove', int(x), int(y), 'click', 1)
-
-
-def screen_key(keys: str) -> str:
-    """Press a key or combination, in xdotool names: Return, Escape, Tab, ctrl+a, alt+Left."""
-    return _xdo('key', keys)
-
-
-def screen_type(text: str) -> str:
-    """Type text at the current focus (use screen_click first to focus a field)."""
-    return _xdo('type', '--delay', 30, '--', text)
-
-
-SCREEN = (screen_shot, screen_click, screen_key, screen_type)
-
-
-def applicant_tools(window=None):
-    import form  # (form imports this module, so it is imported here)
-    return [shell_tool(output_limit(window)), view_image, *SCREEN, form.decide_answers, form.check_answers]
-
-
-# Each role's tools, as a function of the model's context window (sizes the shell's output limit).
-TOOLSETS = {
-    'screener': lambda window=None: [restricted_shell({'resume_variant.py': ('pick',)}, 'resume_variant.py pick')],
-    'tailor': lambda window=None: [shell_tool(output_limit(window))],
-    'applicant': applicant_tools,
-    'answerer': lambda window=None: [],  # decides answers from the text it is given; it has no browser
-}
-# Tools whose newest result the history keeps in full, per role (a plan that later steps act on).
-KEEP_LATEST = {'applicant': ('decide_answers',)}
-
-
-def tools_for(role, window=None):
-    return TOOLSETS[role](window)
+        if os.path.getsize(path) > MAX_IMAGE:
+            return 'error: the screenshot is too large'
+        with open(path, 'rb') as f:
+            return image_result(f.read(), 'image/png', note)
+    except OSError as e:
+        return 'error: no screenshot (%s)' % e

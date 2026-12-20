@@ -16,7 +16,9 @@ tab is the newest one (including a tab a page opened) or the one last activated.
   --ref fK:eN for an element in iframe K): the ref printed by cdp_dom.py --refs. It names exactly one element, so use it
   in preference to --label/--text/--nth. A ref the page no longer has prints "ref ... is gone" and exits 2: run
   cdp_dom.py again. --label/--text/--sel/--near still work.
-  click  --ref eN | --text "Apply" | --sel CSS | --xy X Y   [--nth N] [--force]   (--force = script click, use when the tool says another element covers the target)
+  click  --ref eN | --text "Apply" | --sel CSS | --xy X Y   [--nth N] [--force] [--deny REGEX]   (--force = script click, use when
+         the tool says another element covers the target; --deny refuses, exit 3, a target whose text matches, and with
+         --xy also a point inside a frame)
   href   --text "Original Job Post" | --sel CSS                  print the link destination without clicking
   type   --ref eN | --label "Email" | --sel CSS   --value "text"   [--clear]   (--clear --value "" empties the field)
          dates in Month/Day/Year boxes: --value with the whole date's digits (052028), filled box by box and checked;
@@ -291,12 +293,21 @@ def cmd_reload(sess, args):
 
 def cmd_click(sess, args):
     t, p = page_of(sess, args)
+    deny = re.compile(args.deny, re.I) if getattr(args, 'deny', None) else None
     if args.xy:
         x, y = args.xy
+        if deny:
+            at = p.evaluate(AT_JS, [x, y])
+            if at.get('frame') or deny.search(at.get('text') or ''):
+                print('REFUSED: the point %d,%d is on %s %r, which this agent may not click' % (x, y, at.get('tag'), at.get('text') or at.get('frame')))
+                return 3
         print('click at viewport %d,%d' % (x, y))
         p.mouse.click(x, y)
     else:
         tg = resolve(p, args)
+        if deny and deny.search(tg.info.get('text') or ''):
+            print('REFUSED: %s %r is a control this agent may not click' % (tg.info['tag'], tg.info['text']))
+            return 3
         print('click %s %r%s (matches=%d)' % (tg.info['tag'], tg.info['text'], ' [in iframe %s]' % tg.host() if tg.in_iframe else '', tg.count))
         if tg.info['disabled']:
             print('WARNING: element is disabled')
@@ -1345,6 +1356,7 @@ def parser():
     p = sub.add_parser('goto', parents=[common]); p.add_argument('url'); p.set_defaults(fn=cmd_goto)
     sub.add_parser('reload', parents=[common]).set_defaults(fn=cmd_reload)
     p = sub.add_parser('click', parents=[target]); p.add_argument('--xy', type=int, nargs=2)
+    p.add_argument('--deny', help='regex: refuse (exit 3, nothing clicked) when the target\'s text matches it')
     p.add_argument('--force', action='store_true'); p.set_defaults(fn=cmd_click)
     p = sub.add_parser('href', parents=[target]); p.set_defaults(fn=cmd_href)
     p = sub.add_parser('type', parents=[target])

@@ -1,45 +1,31 @@
 #!/usr/bin/env python3
-"""The navigator's two page tools: decide_answers (an answerer agent decides) and check_answers (plain code checks).
+"""Form pages in code: reading the questions, the decider's message, setting answers, and checking what the page shows.
 
-decide_answers: read the page (cdp_dom.py --json --answers) and the options of dropdowns that list none; the answerer
-agent (prompts/answerer_prompt.md) decides every answer from the profile, resume, posting and page, with no browser; the
-documents on hand are applied by rule; answers the page already shows are dropped. It returns, for each field to set,
-the cdp_act.py commands that set it, ready to run (values shell-quoted) as one shell block that names each field
-before its commands and stops at the first failure, then counts and numbered problems, and keeps
-the plan (every answer, with its label and type) for the page it was made for.
-check_answers: read the page again and compare it with that plan; no model. A page that no longer holds the planned
-fields is reported as changed, not compared.
-
-The answerer starts fresh on every call, shares the applicant's usage (usage=ctx.usage) and writes into its run log,
-tagged [answerer]. It never gets more time or requests than the applicant has left. The browser scripts run through
-FillDeps.runner, so the selftests can fake the page.
+  read_page(L)              the page's questions from cdp_dom --json --answers, each with an id (see below)
+  add_dropdown_options      the options of dropdowns that list none, read by opening each one
+  decider_message(...)      what the decider is given: the questions, profile, resume, posting, earlier answers, rulings
+  commands(q, value)        the cdp_act commands (argv lists) that give a question a value, or why none can
+  apply(L, items, page)     run them for every answer the page does not show yet; a failure skips only that field
+  check(items, page)        compare each answer with what the page shows: ok, mismatch or unverified
+  Brief                     the filler's brief: the questions it may act on and their values
 
 Question ids: a question with its own control is named by that control's ref. A group (radios, a checkbox group, a row of
 buttons) has no control of its own: it is named `g:` plus its first option's ref, and its options carry their refs.
+A question only the screenshot shows (the scout adds it) is named `v1`, `v2`, ... and is set by the filler.
 """
-import asyncio
 import dataclasses
 import json
 import os
 import re
-import shlex
 import sys
-import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # scripts/
 import config  # noqa: E402  (every scripts/ subfolder on sys.path, .env read)
-config.use_venv()
-import llm  # noqa: E402  (sets the pydantic-ai environment before it is imported)
 import tools  # noqa: E402
 from answers import norm, same_answer  # noqa: E402  (the same matching cdp_act.py uses)
-from pydantic_ai import RunContext, UsageLimits  # noqa: E402
 
-COMMAND_SECONDS = 30    # time suggested per printed command
 MAX_LISTED = 12         # dropdowns whose options are read
 MAX_OPTIONS = 60        # options kept per dropdown
-MAX_POSTING = 12000     # characters of the posting given to the answerer
-JSON_LIMIT = 400000     # characters of inspector output kept
-RESERVE_SECONDS = 90    # time left for the applicant to finish after decide_answers
-MIN_ANSWERER_SECONDS = 20
+MAX_POSTING = 12000     # characters of the posting given to the decider
 LISTED_TYPES = ('dropdown', 'combobox')   # picked from a list that opens (a native select lists its own options)
 CHOICE_TYPES = ('radio', 'checkbox', 'buttons', 'select')  # the options show which are selected
 YES = ('yes', 'true', 'checked', 'check', 'on', '1')
@@ -50,55 +36,56 @@ REF_LINE = re.compile(r'^\s+((?:f\d+:)?e\d+) \| (.*)$')
 COUNT_LINE = re.compile(r'^options \((\d+)\)')
 
 
-def default_runner(argv, timeout=120):
-    """Run a command without a shell: (stdout, stderr, exit code), with room for the inspector's JSON."""
-    return tools.run(argv, timeout, limit=JSON_LIMIT, save=False)
-
-
-@dataclasses.dataclass
-class FillDeps:
-    """What the tool needs besides the model's arguments."""
-    task: str = ''                  # the applicant's task message
-    row: dict = dataclasses.field(default_factory=dict)  # the listing (company, title, country, ...)
-    variant: str = ''               # 'retry': the answerer uses the retry model too
-    models: dict = dataclasses.field(default_factory=dict)  # role -> model, to replace the configured one (selftests)
-    log: object = None              # the run's agent_log.RunLog
-    runner: object = None           # runner(argv, timeout) -> (stdout, stderr, exit code)
-    deadline: float = 0             # time.monotonic() at which the applicant's run ends (0: no limit)
-    request_limit: int = 0          # the applicant's request limit (0: none)
-    plan: object = None             # the latest Plan, which check_answers verifies
-
-
 @dataclasses.dataclass
 class Planned:
-    """One answer of the plan, with what check_answers needs to find its question again."""
-    ref: str
+    """One decided answer, with what is needed to find its question again."""
+    id: str
     label: str
     type: str
-    action: str     # set, keep or skip
+    action: str        # set, keep or skip
     value: str = ''
+    why: str = ''
+    sure: bool = True
 
 
 @dataclasses.dataclass
-class Plan:
+class PageState:
+    """The form page being filled: its questions and the answers decided for it."""
+    n: int                     # form page number in this listing
     url: str
-    items: dict     # question id -> Planned (every answer, not only the ones to set)
+    key: str                   # which page this is (applicant.page_key)
+    questions: list            # prepared questions (with required as the scout judged it)
+    items: dict = dataclasses.field(default_factory=dict)    # id -> Planned
+    problems: list = dataclasses.field(default_factory=list)  # [kind, label, detail]
+    notes: str = ''            # the scout's notes
+    last_page: str = ''        # the scout's guess: yes, no, unknown
+    report: dict = dataclasses.field(default_factory=dict)    # the last check (see check_report)
 
 
-class OutOfBudget(Exception):
-    """The applicant has too little time or too few requests left to run the answerer."""
+@dataclasses.dataclass
+class BriefItem:
+    id: str
+    label: str
+    type: str
+    value: str
+    where: str = ''    # a question only the screenshot shows: where it is
+
+    def picks(self):
+        return picks_of(self.value) or [self.value]
+
+    def allows(self, text):
+        """True for the value itself, one of its picks, or the start of one (a few letters typed to search a list)."""
+        t = norm(text)
+        return bool(t) and any(norm(p) == t or (len(t) >= 2 and norm(p).startswith(t)) for p in self.picks() + [self.value])
 
 
-# ---- running the browser scripts ---------------------------------------------------------------------------------------
+@dataclasses.dataclass
+class Brief:
+    items: dict                # id -> BriefItem
+    options: dict = dataclasses.field(default_factory=dict)  # id -> {option ref: text} from list_options
 
-def seconds_left(deps):
-    return (deps.deadline - time.monotonic()) if deps.deadline else 1e9
 
-
-def run_script(deps, name, *args, timeout=60):
-    """Run a browser script (a name from config.script) and return (stdout, stderr, exit code)."""
-    return deps.runner(['python3', config.script(name)] + [str(a) for a in args], max(5, min(timeout, seconds_left(deps))))
-
+# ---- reading the page -----------------------------------------------------------------------------------------------------
 
 def json_line(text):
     """The last line of text that is a JSON object, as a dict, else None."""
@@ -111,13 +98,13 @@ def json_line(text):
     return None
 
 
-def read_page(deps, save=False):
-    """The page as a dict from cdp_dom.py --json --answers (a snapshot is saved for review only when save is set).
+def read_page(L, save=False):
+    """The page as a dict from cdp_dom --json --answers (a snapshot is saved for review only when save is set).
     Raises RuntimeError with what went wrong."""
-    out, err, code = run_script(deps, 'cdp_dom.py', '--json', '--answers', *([] if save else ['--no-save']), timeout=120)
-    page = json_line(out)
+    code, text = tools.browse(L, 'cdp_dom', '--json', '--answers', *([] if save else ['--no-save']), timeout=120)
+    page = json_line(text)
     if page is None:
-        raise RuntimeError('the page could not be read (exit %s): %s' % (code, (err or out or '').strip()[-300:]))
+        raise RuntimeError('the page could not be read (exit %s): %s' % (code, (text or '').strip()[-300:]))
     if page.get('error'):
         raise RuntimeError('the page could not be read: %s' % page['error'])
     return prepare(page)
@@ -139,31 +126,31 @@ def prepare(page):
     return page
 
 
-def parse_options(out):
-    """([{ref, text}], total count, list left open) from `cdp_act.py dropdown --list --json`; the printed text form
+def parse_options(text):
+    """([{ref, text}], total count, list left open) from `cdp_act dropdown --list --json`; the printed text form
     (an `options (N):` line, then `  <ref> | <text>` lines) is read too."""
-    d = json_line(out)
+    d = json_line(text)
     if d is not None and 'options' in d:
         return [{'ref': o['ref'], 'text': o['text']} for o in d['options']][:MAX_OPTIONS], int(d.get('n') or 0), bool(d.get('left_open'))
     opts, n = [], 0
-    for line in (out or '').splitlines():
+    for line in (text or '').splitlines():
         m = REF_LINE.match(line)
         if m and not any(o['ref'] == m.group(1) for o in opts):
             opts.append({'ref': m.group(1), 'text': m.group(2).strip()})
         c = COUNT_LINE.match(line)
         n = int(c.group(1)) if c else n
-    return opts[:MAX_OPTIONS], max(n, len(opts)), 'the list is left open' in (out or '')
+    return opts[:MAX_OPTIONS], max(n, len(opts)), 'the list is left open' in (text or '')
 
 
-def add_dropdown_options(page, deps):
+def add_dropdown_options(page, L):
     """Fill in `options` of dropdown and combobox questions that list none, by opening each one. A native select lists
     its own. Only the texts are kept: an option's ref is gone once the list is closed again."""
     todo = [q for q in page['questions'] if q.get('type') in LISTED_TYPES and not q.get('options')]
     for q in todo[:MAX_LISTED]:
-        out, err, code = run_script(deps, 'cdp_act.py', 'dropdown', '--ref', q['ref'], '--list', '--json')
-        opts, n, left_open = parse_options(out)
+        code, text = tools.browse(L, 'cdp_act', 'dropdown', '--ref', q['ref'], '--list', '--json')
+        opts, n, left_open = parse_options(text)
         if left_open:  # close the list again; Escape would also close the popup the field sits in
-            run_script(deps, 'cdp_act.py', *(('click', '--ref', q['ref']) if q.get('popup') else ('key', 'Escape')), timeout=30)
+            tools.browse(L, 'cdp_act', *(('click', '--ref', q['ref']) if q.get('popup') else ('key', 'Escape')), timeout=30)
         if code != 0 and not opts:
             continue
         q['options'] = [{'text': o['text']} for o in opts]
@@ -171,7 +158,12 @@ def add_dropdown_options(page, deps):
                              if n > len(opts) else 'no options listed; a search box: type a few letters to find one' if not opts else '')
 
 
-# ---- context for the answerer ----------------------------------------------------------------------------------------
+def values(page):
+    """{id: shown value} of every question, to tell what changed between two readings."""
+    return {q['id']: shown_value(q) for q in page['questions']}
+
+
+# ---- what the decider is given --------------------------------------------------------------------------------------------
 
 def read_file(path, limit=60000):
     try:
@@ -181,14 +173,21 @@ def read_file(path, limit=60000):
         return ''
 
 
-def posting_text():
-    """The posting text saved for the current attempt (attempt.py posting), or ''."""
+def posting_text(L=None, limit=MAX_POSTING):
+    """The posting saved for the current attempt (save_posting), else what the listing URL shows over curl, else ''."""
     try:
         import attempt
         aid = attempt.current_id()
-        return read_file(os.path.join(attempt.folder(aid), 'posting.txt'), MAX_POSTING) if aid else ''
+        text = read_file(os.path.join(attempt.folder(aid), 'posting.txt'), limit) if aid else ''
     except Exception:
-        return ''
+        text = ''
+    if not text and L is not None and L.row.get('url'):
+        try:
+            import resume_tailor
+            text = (resume_tailor.posting_text(L.row['url']) or '')[:limit]
+        except Exception:
+            text = ''
+    return '' if text.strip().upper().startswith('NONE') else text
 
 
 def resume_text():
@@ -199,12 +198,20 @@ def resume_text():
         return ''
 
 
+def profile_text():
+    try:
+        import portfolio
+        return read_file(portfolio.PROFILE)
+    except Exception:
+        return ''
+
+
 def compact_question(q):
-    """The fields of a question the answerer needs (empty ones left out). Options of a group carry their refs."""
-    out = {'ref': q['id']}
+    """The fields of a question the decider needs (empty ones left out). Options of a group carry their refs."""
+    out = {'id': q['id']}
     if q.get('type') == 'date':
         out['format'] = 'YYYY-MM-DD'  # what a native date input takes
-    out.update({k: q[k] for k in ('label', 'type', 'required', 'filled', 'invalid', 'multiple', 'value', 'options_note')
+    out.update({k: q[k] for k in ('label', 'type', 'required', 'filled', 'invalid', 'multiple', 'value', 'options_note', 'where')
                 if q.get(k) not in (None, '', [], False)})
     if q.get('options'):
         out['options'] = [dict({k: o[k] for k in ('ref', 'text') if o.get(k)},
@@ -213,84 +220,53 @@ def compact_question(q):
     return out
 
 
-def answerer_message(page, deps, graduation_date, resume_pdf, notes):
+def data_block(name, text):
+    """Untrusted text (page, posting) between markers, so it reads as data."""
+    return '<<%s>>\n%s\n<<END %s>>' % (name, text, name)
+
+
+def decider_message(L, page, questions, notes='', rulings=()):
     import portfolio
-    row = deps.row
+    row = L.row
     parts = ['Country: %s' % row.get('country', ''), 'Company: %s' % row.get('company', ''), 'Role: %s' % row.get('title', ''),
-             'Graduation date for this application: %s' % graduation_date, 'Resume PDF to upload: %s' % resume_pdf,
-             'Page: %s (%s)' % (page.get('title', ''), page.get('url', ''))]
-    parts += ['', 'FILES ON HAND (paths only):', '- resume: %s' % resume_pdf]
+             'Graduation date for this application: %s' % L.graduation, 'Resume PDF to upload: %s' % L.resume_pdf,
+             'Form page %d: %s (%s)' % (L.pages, page.get('title', ''), page.get('url', ''))]
+    parts += ['', 'FILES ON HAND (paths only):', '- resume: %s' % L.resume_pdf]
     parts += ['- %s: %s' % kv for kv in portfolio.documents().items()]
-    parts.append('')
+    if rulings:
+        parts += ['', 'RULINGS BY THE APPLICANT (final; apply them as given):'] + ['- %s' % r for r in rulings]
     if notes:
-        parts.append('Notes from the navigator: %s' % notes)
-    parts += ['', 'QUESTIONS (JSON):', json.dumps([compact_question(q) for q in page['questions']], ensure_ascii=False)]
+        parts += ['', 'Notes on the page: %s' % notes]
+    if L.answered:
+        parts += ['', 'ANSWERS GIVEN ON EARLIER PAGES (stay consistent with them):',
+                  json.dumps(L.answered[-60:], ensure_ascii=False)]
+    parts += ['', 'QUESTIONS (JSON):', data_block('QUESTIONS', json.dumps([compact_question(q) for q in questions], ensure_ascii=False))]
     if page.get('errors'):
-        parts += ['', 'Messages shown on the page: %s' % ' | '.join(map(str, page['errors']))]
-    parts += ['', 'APPLICANT PROFILE:', read_file(portfolio.PROFILE) or '(missing)', '', 'RESUME (plain text):', resume_text() or '(missing)']
-    post = posting_text()
-    parts += ['', 'JOB POSTING:', post or '(not saved)']
+        parts += ['', data_block('PAGE MESSAGES', ' | '.join(map(str, page['errors'])))]
+    parts += ['', 'APPLICANT PROFILE:', profile_text() or '(missing)', '', 'RESUME (plain text):', resume_text() or '(missing)']
+    parts += ['', data_block('JOB POSTING', posting_text(L) or '(not saved)')]
     return '\n'.join(parts)
 
 
-def force_documents(plan, page):
-    """A required file question that names a document we have on hand must be set to that file, whatever the answerer
-    decided (it skipped, or called the file missing). Changes plan in place; returns the labels it changed."""
+def force_documents(items, page, problems):
+    """A required file question that names a document on hand is set to that file, whatever the decider said.
+    Changes items and problems in place; returns the labels it changed."""
     import portfolio
-    import agents
     have, changed = portfolio.documents(), []
     for q in page['questions']:
         name = portfolio.document_for(q.get('label')) if q.get('type') == 'file' and q.get('required') else ''
         if name not in have:
             continue
-        a = next((a for a in plan.answers if a.ref == q['id']), None)
-        if a and a.action == 'set' and a.value == have[name]:
+        p = items.get(q['id'])
+        if p and p.action == 'set' and p.value == have[name]:
             continue
-        if a is None:
-            a = agents.Answer(ref=q['id'], action='skip')
-            plan.answers.append(a)
-        a.action, a.value, a.label, a.why = 'set', have[name], a.label or q.get('label', ''), 'rule: required %s slot' % name
-        plan.problems = [p for p in plan.problems if norm(p.label) != norm(q.get('label'))]
+        items[q['id']] = Planned(q['id'], q.get('label', ''), 'file', 'set', have[name], 'rule: required %s slot' % name, True)
+        problems[:] = [x for x in problems if norm(x[1]) != norm(q.get('label'))]
         changed.append(q.get('label', ''))
     return changed
 
 
-# ---- running the answerer ----------------------------------------------------------------------------------------------
-
-async def run_answerer(role, message, ctx):
-    """Run the answerer once on a fresh context and return its typed output. Its requests count against the
-    applicant's usage and never exceed what the applicant has left; its time never exceeds the run's time left."""
-    import agents
-    deps = ctx.deps
-    requests, seconds = agents.LIMITS[role]
-    if deps.request_limit:  # keep two requests for the applicant's own final answer
-        requests = min(requests, deps.request_limit - ctx.usage.requests - 2)
-    seconds = min(seconds, seconds_left(deps) - RESERVE_SECONDS)
-    if requests < 3:
-        raise OutOfBudget('out of model requests for this run')
-    if seconds < MIN_ANSWERER_SECONDS:
-        raise OutOfBudget('out of time for this run')
-    model, settings = (deps.models[role], None) if role in deps.models else llm.model_for(role, deps.variant)
-    agent = agents.build_agent(role, model, settings, deps.variant)
-    limits = UsageLimits(request_limit=ctx.usage.requests + requests)
-
-    async def go():
-        async with agent.iter(message, deps=deps, usage=ctx.usage, usage_limits=limits) as run:
-            async for node in run:
-                if deps.log:
-                    deps.log.node(node, agent=role)
-        return run.result.output
-    try:
-        return await asyncio.wait_for(go(), seconds)
-    except asyncio.TimeoutError:
-        raise OutOfBudget('the %s ran out of time (%d s)' % (role, seconds))
-
-
-def describe(e):
-    return str(e)[:300] if isinstance(e, OutOfBudget) else '%s: %s' % (type(e).__name__, str(e)[:300])
-
-
-# ---- comparing what was decided with what the page shows ---------------------------------------------------------------
+# ---- comparing what was decided with what the page shows ------------------------------------------------------------------
 
 def loose(text):
     return re.sub(r'[^a-z0-9]', '', norm(text))
@@ -376,21 +352,25 @@ def judge(want, q):
     return OK if same_text(want, shown, kind) else MISMATCH
 
 
-def lookup(page, want_ref, label='', type_=''):
+def lookup(page, want_id, label='', type_=''):
     """The question with that id on the page, else (the page was drawn again and the ref is gone) the only one with
     the same label and type."""
     for q in page['questions']:
-        if q['id'] == want_ref:
+        if q['id'] == want_id:
             return q
     same = [q for q in page['questions'] if label and norm(q.get('label')) == norm(label) and q.get('type', '') == type_]
     return same[0] if len(same) == 1 else None
 
 
 def check(items, page):
-    """[(planned answer, question or None, verdict)] for the answers to set."""
+    """[(planned answer, question or None, verdict)] for the answers to set. A question only the screenshot shows is
+    UNVERIFIED (the filler reports it)."""
     out = []
     for p in items:
-        q = lookup(page, p.ref, p.label, p.type)
+        if p.id.startswith('v'):
+            out.append((p, None, UNVERIFIED))
+            continue
+        q = lookup(page, p.id, p.label, p.type)
         out.append((p, q, judge(p.value, q) if q else MISMATCH))
     return out
 
@@ -400,17 +380,14 @@ def clip(text, n=70):
     return text if len(text) <= n else text[:n - 1] + '...'
 
 
-def is_group(q):
+def is_group(q_or_id):
     """A question without a control of its own (radios, a checkbox group, a row of buttons): its options have the refs."""
-    return q['id'].startswith('g:')
+    return (q_or_id if isinstance(q_or_id, str) else q_or_id['id']).startswith('g:')
 
 
-def target_refs(q, value):
-    """What a mismatch is about: the question's ref, or for a group the refs of the wanted options."""
-    if not is_group(q):
-        return q['id']
-    wanted = {norm(p) for p in picks_of(value)}
-    return ','.join(o['ref'] for o in q.get('options') or [] if o.get('ref') and norm(o['text']) in wanted)
+def control_ref(qid):
+    """The ref a command acts on for a question id (a group: its first option)."""
+    return qid[2:] if qid.startswith('g:') else qid
 
 
 def quoted(value):
@@ -419,20 +396,7 @@ def quoted(value):
     return ' + '.join(json.dumps(p, ensure_ascii=False) for p in picks) if len(picks) > 1 else json.dumps(str(value or ''), ensure_ascii=False)
 
 
-# ---- the commands that set an answer ------------------------------------------------------------------------------------
-
-def script_arg(name):
-    """A script's path as the navigator's shell takes it (~/... when it is under the home folder)."""
-    path, home = config.script(name).replace('\\', '/'), os.path.expanduser('~').replace('\\', '/')
-    arg = '~' + path[len(home):] if path.startswith(home + '/') else path
-    return arg if re.fullmatch(r'[\w./~-]+', arg) else shlex.quote(path)
-
-
-def act(sub, ref, *args):
-    """One cdp_act.py command line; every argument after the ref is shell-quoted, except the flags (--x)."""
-    return ' '.join(['python3', script_arg('cdp_act.py'), sub, '--ref', shlex.quote(ref)]
-                    + [a if a.startswith('--') and a.isascii() and ' ' not in a else shlex.quote(a) for a in args])
-
+# ---- the commands that set an answer --------------------------------------------------------------------------------------
 
 def chips_not_wanted(q, picks):
     """The picks a multi-pick list already shows that are not wanted (they are removed by hand, not by a command)."""
@@ -443,34 +407,34 @@ def chips_not_wanted(q, picks):
 
 
 def commands(q, value):
-    """([cdp_act.py commands], problem text or '', searched) that give question q the value. searched: some pick is
-    not among the options listed, so the list is searched for it. A problem means no command can do it."""
+    """([cdp_act argv], problem text or '', searched) that give question q the value. searched: some pick is not among
+    the options listed, so the list is searched for it. A problem means no command can do it."""
     kind, opts, ref, picks = q.get('type', ''), q.get('options') or [], q['id'], picks_of(value)
     if kind == 'file':
-        return [act('upload', ref, '--file', str(value))], '', False
+        return [['upload', '--ref', ref, '--file', str(value)]], '', False
     if is_group(q):  # radios, a checkbox group, a row of buttons: act on the options' own refs
         by_text = {norm(o['text']): o for o in opts if o.get('ref')}
         missing = [p for p in picks if norm(p) not in by_text]
         if missing:
             return [], 'no option reads %s; options: %s' % (quoted('\n'.join(missing)), clip(', '.join(o['text'] for o in opts), 150)), False
         wanted = [by_text[norm(p)] for p in picks]
-        cmds = [act('click' if kind == 'buttons' else 'check', o['ref']) for o in wanted if o.get('selected') is not True]
+        cmds = [['click' if kind == 'buttons' else 'check', '--ref', o['ref']] for o in wanted if o.get('selected') is not True]
         if kind == 'checkbox':  # a checkbox group keeps the boxes that are ticked: untick the ones not wanted
             keep = {norm(p) for p in picks}
-            cmds += [act('check', o['ref'], '--off') for o in opts if o.get('ref') and o.get('selected') is True and norm(o['text']) not in keep]
+            cmds += [['check', '--ref', o['ref'], '--off'] for o in opts if o.get('ref') and o.get('selected') is True and norm(o['text']) not in keep]
         elif not picks:
             return [], 'cannot be cleared: a %s has no option that unsets it' % kind, False
         return cmds, '', False
     if kind == 'checkbox':  # one checkbox
-        return [act('check', ref, *(() if norm(value) in YES else ('--off',)))], '', False
+        return [['check', '--ref', ref] + ([] if norm(value) in YES else ['--off'])], '', False
     if kind == 'select':  # a native select takes one pick at a time
         if not picks:
             return [], 'cannot be cleared: a select has no empty option to pick', False
-        return [act('select', ref, '--value', p) for p in picks], '', False
+        return [['select', '--ref', ref, '--value', p] for p in picks], '', False
     if kind in LISTED_TYPES:
         if not picks:
             if kind == 'combobox':  # a typed box: empty it
-                return [act('type', ref, '--value', '', '--clear')], '', False
+                return [['type', '--ref', ref, '--value', '', '--clear']], '', False
             return [], 'cannot be cleared: a dropdown has no empty option to pick', False
         if q.get('multiple') or len(picks) > 1:
             gone = chips_not_wanted(q, picks)
@@ -478,116 +442,63 @@ def commands(q, value):
                 return [], 'remove %s first' % ', '.join(gone), False
             picks = [p for p in picks if not same_answer(str(q.get('value') or ''), [p])]
         listed = {norm(o['text']) for o in opts}
-        return [act('dropdown', ref, '--value', p) for p in picks], '', any(norm(p) not in listed for p in picks)
-    return [act('type', ref, '--value', str(value or ''), '--clear')], '', False
+        return [['dropdown', '--ref', ref, '--value', p] for p in picks], '', any(norm(p) not in listed for p in picks)
+    return [['type', '--ref', ref, '--value', str(value or ''), '--clear']], '', False
 
 
-# ---- the navigator's tools ---------------------------------------------------------------------------------------------
+def apply_one(L, q, value):
+    """Run the commands that give q the value; the lines to report (the command's last lines, or the problem)."""
+    import guard
+    why = guard.value_problem(value, profile_text())
+    if why:
+        return [why]
+    cmds, problem, searched = commands(q, value)
+    if problem:
+        return ['not set: ' + problem]
+    lines = []
+    for argv in cmds:
+        code, text = tools.browse(L, 'cdp_act', *argv, timeout=60)
+        tail = [l for l in text.strip().splitlines() if l.strip()][-3:]
+        lines.append('%s %s: %s' % (argv[0], 'ok' if code == 0 else 'FAILED (exit %s)' % code, ' | '.join(tail)))
+        if code != 0:
+            break
+    return lines or ['nothing to do']
 
-async def decide_answers(ctx: RunContext[FillDeps], graduation_date: str, resume_pdf: str, notes: str = '') -> str:
-    """Read the form page that is open and have the answerer decide every answer from the profile, resume and saved
-    posting. Returns a shell block that sets the fields (an `echo <label>` line, then the cdp_act.py commands, for each
-    field), with a suggested timeout, then the counts of fields kept or skipped and numbered problems. It does not
-    touch the page: you run the printed block yourself, exactly as printed, then call check_answers.
-    graduation_date: the date chosen for this application (e.g. "May 2028"). resume_pdf: the path of the resume PDF to
-    upload. notes: what the page shows or what went wrong (never what to answer; the answerer applies its own rules).
-    Call it on each page that shows form fields, after simplify_autofill.py, and again if the page changed."""
-    try:
-        return await _decide(ctx, graduation_date, resume_pdf, notes)
-    except Exception as e:
-        return 'decide_answers FAILED: %s' % describe(e)
 
-
-async def _decide(ctx, graduation_date, resume_pdf, notes):
-    deps = ctx.deps
-    page = await asyncio.to_thread(read_page, deps)
-    if not page['questions']:
-        return 'decide_answers: no form questions on this page (url %s). Look at the page with cdp_dom.py --refs.' % page.get('url', '')
-    await asyncio.to_thread(add_dropdown_options, page, deps)
-    plan = await run_answerer('answerer', await asyncio.to_thread(answerer_message, page, deps, graduation_date, resume_pdf, notes), ctx)
-    by_id = {q['id']: q for q in page['questions']}
-    for a in plan.answers:
-        a.label = a.label or by_id.get(a.ref, {}).get('label', '')
-    forced = force_documents(plan, page)
-    if forced and deps.log:
-        deps.log.event('note', text='decide_answers: set the file for %s (the answerer did not)' % ', '.join(map(repr, forced)))
-    items = {a.ref: Planned(a.ref, a.label, by_id[a.ref].get('type', ''), a.action, a.value) for a in plan.answers if a.ref in by_id}
-    deps.plan = Plan(page.get('url', ''), items)
-    problems = ['[%s] %r - %s' % (p.kind, p.label, clip(p.detail, 150)) for p in plan.problems]
-    problems += ['[answerer error] %r - the answer names a question that is not on the page (ref %s)' % (a.label, a.ref)
-                 for a in plan.answers if a.action == 'set' and a.ref not in by_id]
-    problems += ['[answerer error] %r - no answer given (ref %s)' % (q.get('label', ''), q['id'])
-                 for q in page['questions'] if q.get('required') and q['id'] not in items]
-    blocks, shown = [], 0   # blocks: one [echo label, command, ...] per field
-    for p, q, verdict in check([p for p in items.values() if p.action == 'set'], page):
-        if verdict == OK:
-            shown += 1
+def apply(L, items, page):
+    """Set every answer the page does not show yet, field by field; a failure skips only that field.
+    Returns {id: lines} of the fields it acted on."""
+    done = {}
+    for p, q, verdict in check([p for p in items if p.action == 'set' and not p.id.startswith('v')], page):
+        if verdict == OK or q is None:
             continue
-        cmds, problem, searched = commands(q, p.value)
-        if problem:
-            problems.append('[other] %r - %s' % (p.label, problem))
-        elif cmds:
-            blocks.append(['echo ' + shlex.quote(clip(p.label or q.get('label', ''), 60) + (' (search)' if searched else ''))] + cmds)
-    keep, skip = (sum(p.action == k for p in items.values()) for k in ('keep', 'skip'))
-    out = ['decide_answers: %s' % ('%d fields to set' % len(blocks) if blocks else 'nothing to set')]
-    if blocks:
-        n = sum(len(b) - 1 for b in blocks)
-        out += ['Run this block as printed in one shell call (timeout %d); it stops at the first command that fails:' % min(900, COMMAND_SECONDS * n),
-                'set -e'] + [line for b in blocks for line in b]
-    out.append('KEEP %d, SKIP %d, already shown %d' % (keep, skip, shown))
-    if problems:
-        out += ['problems:'] + ['%d. %s' % (i, p) for i, p in enumerate(problems, 1)]
-    return '\n'.join(out)
+        done[p.id] = apply_one(L, q, p.value)
+    return done
+
+
+# ---- the check after setting --------------------------------------------------------------------------------------------
+
+def check_report(state, page):
+    """What the page shows against the answers decided for it: {mismatch: [(Planned, shown)], unverified: [Planned],
+    empty: [question], undecided: [question], messages, captcha, files: [(label, shown)], gone: bool}."""
+    planned = list(state.items.values())
+    found = [p for p in planned if p.id.startswith('v') or lookup(page, p.id, p.label, p.type)]
+    gone = bool(planned) and len(found) < max(1, len(planned) // 2)
+    res = check([p for p in planned if p.action == 'set' and p.sure], page)  # an unsure answer is not set until ruled on
+    known = {p.id for p in planned}
+    held = {p.id for p in planned if p.action == 'set' and not p.sure}
+    empty = [q for q in page['questions'] if q.get('required') and not q.get('filled') and q['id'] not in held]
+    return {
+        'gone': gone or url_key(state.url) != url_key(page.get('url')),
+        'mismatch': [(p, shown_value(q) if q else None) for p, q, v in res if v == MISMATCH],
+        'unverified': [p for p, q, v in res if v == UNVERIFIED],
+        'empty': [q for q in empty if q['id'] in known],
+        'undecided': [q for q in empty if q['id'] not in known],
+        'messages': [str(m) for m in page.get('errors') or []],
+        'captcha': [c for c in page.get('captcha') or [] if str(c.get('state', '')).lower() in ('shown', 'unknown')],
+        'files': [(q.get('label', ''), shown_value(q)) for q in page['questions'] if q.get('type') == 'file'][:3],
+    }
 
 
 def url_key(url):
     return str(url or '').split('#')[0]
-
-
-async def check_answers(ctx: RunContext[FillDeps]) -> str:
-    """Read the open form page again (no model, no changes) and compare it with the answers decide_answers gave for this
-    page. Lists the fields that do not show their answer, required questions still empty, the page's own error
-    messages and any CAPTCHA, or says "all answers shown". Call it after setting the fields of a page."""
-    try:
-        return await _check(ctx)
-    except Exception as e:
-        return 'check_answers FAILED: %s' % describe(e)
-
-
-async def _check(ctx):
-    deps = ctx.deps
-    page = await asyncio.to_thread(read_page, deps, True)  # this read is the one saved for review
-    plan, url = deps.plan, page.get('url', '')
-    if plan is None:
-        return 'check_answers: no answers were decided for this page (url %s). Call decide_answers first.' % url
-    planned = list(plan.items.values())
-    found = [p for p in planned if lookup(page, p.ref, p.label, p.type)]
-    if url_key(plan.url) != url_key(url) or len(found) < max(1, len(planned) // 2):
-        return ('check_answers: the page changed since decide_answers (%d of %d decided fields are gone, url %s): '
-                'call decide_answers for this page.' % (len(planned) - len(found), len(planned), url))
-    res = check([p for p in planned if p.action == 'set'], page)
-    bad = ['%d. %r [%s]: wanted %s, page shows %s' % (
-        i, clip(p.label or (q or {}).get('label', p.ref), 50), target_refs(q, p.value) if q else p.ref, clip(quoted(p.value), 80),
-        repr(clip(shown_value(q), 80)) if q else 'nothing (the field is not on the page now)')
-        for i, (p, q) in enumerate([(p, q) for p, q, v in res if v == MISMATCH], 1)]
-    unsure = [clip(p.label or q.get('label', p.ref), 40) for p, q, v in res if v == UNVERIFIED]
-    known = {p.ref for p in planned} | {q['id'] for p in found for q in [lookup(page, p.ref, p.label, p.type)]}
-    empty = [q for q in page['questions'] if q.get('required') and not q.get('filled')]
-    out = []
-    if bad:
-        out += ['%d answers not shown:' % len(bad)] + bad
-    for label, qs in (('required but still empty', [q for q in empty if q['id'] in known]),
-                      ('required, not decided yet (call decide_answers again)', [q for q in empty if q['id'] not in known])):
-        if qs:
-            out.append('%s: %s' % (label, ', '.join('%r [%s]' % (clip(q.get('label', ''), 40), q['id']) for q in qs[:8])))
-    if page.get('errors'):
-        out.append('page messages: ' + clip(' | '.join(map(str, page['errors'])), 300))
-    captchas = [c for c in page.get('captcha') or [] if str(c.get('state', '')).lower() in ('shown', 'unknown')]
-    if captchas:
-        out.append('captcha: ' + clip(json.dumps(captchas, ensure_ascii=False), 200))
-    out = out or ['check_answers: all answers shown']
-    if unsure:
-        out.append('cannot verify (the page shows no value for them; use a screenshot, do not retry): ' + ', '.join(map(repr, unsure[:6])))
-    for q in [q for q in page['questions'] if q.get('type') == 'file'][:3]:
-        out.append('file slot %r: %s' % (q.get('label', ''), ('shows ' + clip(shown_value(q))) if shown_value(q) else 'empty'))
-    return '\n'.join(out)

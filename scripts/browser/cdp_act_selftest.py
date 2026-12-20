@@ -184,6 +184,13 @@ try:
     T.check('type-text types at the focus', lk.js("document.getElementById('pos').value") == 'hello', out)
     rc, out = lk.act('focus')
     T.check('focus reports the focused field', rc == 0 and 'input' in out, out)
+    lk.js("(document.body.insertAdjacentHTML('beforeend', '<button id=sb style=\"position:absolute;left:400px;top:50px\" onclick=\"window.sent=1\">Submit application</button>'), 1)")
+    rc, out = lk.act('click', '--text', 'Submit application', '--deny', r'\bsubmit\b')
+    rc2, out2 = lk.act('click', '--xy', '420', '60', '--deny', r'\bsubmit\b')
+    T.check('click --deny refuses a matching target, by text and by position, and clicks nothing',
+            rc == 3 and rc2 == 3 and 'REFUSED' in out and 'REFUSED' in out2 and lk.js('window.sent || 0') == 0, (out, out2))
+    rc, out = lk.act('click', '--text', 'Submit application', '--deny', r'\bnext\b')
+    T.check('click --deny lets other targets through', rc == 0 and lk.js('window.sent || 0') == 1, out)
     rc, out = lk.act('has-link', 'https://example.com/next')
     rc2, out2 = lk.act('has-link', 'https://example.com/other')
     T.check('has-link: 0 for a link on the page, 1 otherwise', rc == 0 and rc2 == 1, (out, out2))

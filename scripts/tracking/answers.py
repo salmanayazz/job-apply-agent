@@ -10,7 +10,7 @@ One file per listing in ~/run_logs/answers/ (JSON lines). Three kinds of line:
   snapshot  every field of a form page as shown just before leaving it (`cdp_dom.py --answers`), whoever filled it
             (the agent, Simplify or the site): label, shown value, required
   outcome   the final record (status and reason) written by record.py
-The listing comes from `budget.py start --listing URL --name "Company - role"` (the agent's first command).
+The listing comes from attempt.begin_listing (the pipeline calls it before the applicant runs).
 Never written: passwords, one-time codes, and fields whose label asks for a password, code, PIN or ID number.
 """
 import argparse

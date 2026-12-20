@@ -17,7 +17,7 @@ Hung autofill: when the panel still says "Autofilling" at the timeout, Simplify 
 prints STUCK (exit 3), and turns itself off for that site for the rest of the listing: later runs there print SKIPPED
 and exit 1, because the page is reloaded and filled by hand and a second Simplify run tends to lock it again. The
 state lives in ~/.cache/job-apps/simplify_off-<browser>.json; an entry counts only if it is newer than the listing
-clock (budget.py start) and under 30 minutes old. --forget-hung clears it.
+clock (attempt.begin_listing) and under 30 minutes old. --forget-hung clears it.
 """
 import json
 import argparse
@@ -36,7 +36,7 @@ import metrics  # noqa: E402
 ACTION = re.compile(r'^\W*auto[\s-]?fill\s+(this\s+)?(page|application|job|form)\W*$', re.I)
 BUSY = re.compile(r'^\W*auto[\s-]?filling\b', re.I)
 OFF_FILE = os.path.join(browser.RUN_DIR, 'simplify_off-%s.json' % browser.NAME)
-CLOCK = os.path.join(config.SCRATCH, 'listing_clock')  # written by budget.py start
+CLOCK = os.path.join(config.SCRATCH, 'listing_clock')  # written by attempt.begin_listing
 OFF_MAX_S = 30 * 60
 STATUS = re.compile(r'autofill complete|(required|optional)\s*\(\s*\d+ of \d+ filled\)', re.I)
 

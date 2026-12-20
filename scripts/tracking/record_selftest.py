@@ -73,16 +73,16 @@ n0 = len(lines('attempted_jobs.txt'))
 rc, out = run('write', 'BLOCKED', '--url-key', 'https://jobright.ai/jobs/info/6afa63e6a68705504bebbb5', '--role-key', 'a|b|c', '--reason', 'x')
 check('a cut-short Jobright listing id is refused and nothing is written', rc != 0 and '24 hex' in out and len(lines('attempted_jobs.txt')) == n0, out)
 
-# attempt folders: budget.py start creates one, record.py write finishes it and keeps the uploaded resume
+# attempt folders: attempt.begin_listing creates one, record.py write finishes it and keeps the uploaded resume
 def py(code):
     p = subprocess.run([sys.executable, '-c', 'import sys; sys.path.insert(0, %r); import config\n' % config.SCRIPTS + code], capture_output=True, text=True, env=env)
     return (p.stdout + p.stderr).strip()
 
 
 L = 'https://jobright.ai/jobs/info/6b00f683a512f514bbde1bb5'
-p = subprocess.run([sys.executable, config.script('budget.py'), 'start', '--listing', L, '--name', 'Acme - SWE Intern',
-                    '--run-log', '2026-11-21T05-35-41Z.jsonl', '--location', 'Toronto, ON'], capture_output=True, text=True, env=env)
-check('budget.py start creates the attempt', 'attempt 2026' in p.stdout, p.stdout + p.stderr)
+p = subprocess.run([sys.executable, config.script('attempt.py'), 'begin', L, 'Acme - SWE Intern', '2026-11-21T05-35-41Z.jsonl', '', 'Toronto, ON'],
+                   capture_output=True, text=True, env=env)
+check('attempt.py begin creates the attempt', 'attempt 2026' in p.stdout, p.stdout + p.stderr)
 os.makedirs(tmp + '/variants/2028-04')
 open(tmp + '/variants/2028-04/resume.pdf', 'wb').write(b'%PDF-1.4 variant')
 py("import answers; answers.log('set', cmd='upload', label='Resume/CV', value='resume.pdf', path=%r, ok=True)" % (tmp + '/variants/2028-04/resume.pdf'))

@@ -123,7 +123,7 @@ def captcha_shot(page):
         import attempt
         aid = attempt.current_id()
         if not aid:
-            return 'no screenshot (no listing started with budget.py)'
+            return 'no screenshot (no listing started)'
         d = attempt.folder(aid)
         os.makedirs(d, exist_ok=True)
         if len(glob.glob(os.path.join(d, 'captcha_*.png'))) >= MAX_SHOTS:

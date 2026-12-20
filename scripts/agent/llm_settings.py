@@ -12,10 +12,12 @@
   llm_settings.py json                   everything as JSON (what the review UI shows)
 
 One provider (and one API key) serves every role. Roles: screener (decides whether a listing is worth applying to),
-tailor (tailors the resume), applicant (navigates the site and sets the answers) and answerer (decides the answers on a form
-page); each has its own model and effort. An empty answerer field means "same as the
-applicant" and follows it when the applicant changes. The applicant also has a retry model and effort (its answerer uses them too): a listing that failed for a reason a stronger model could fix is tried once more with them (an
-empty retry model turns retries off; `all` retries every FAILED, not only model-caused ones). Kept in
+tailor (tailors the resume), applicant (the parent: eligibility, rulings, approves Submit) and its helpers navigator
+(moves through the site), scout (lists a page's questions), decider (decides the answers) and filler (sets the answers
+code could not); each has its own model and effort. An empty helper field means "same as the applicant" and follows it
+when the applicant changes (a saved `answerer` role is read as the decider). The applicant also has a retry model and
+effort (its helpers use them too): a listing that failed for a reason a stronger model could fix is tried once more with
+them (an empty retry model turns retries off; `all` retries every FAILED, not only model-caused ones). Kept in
 data/llm_settings.json (written atomically). The key lives in the secrets folder, in llm_keys.env, as LLM_API_KEY=... (mode
 600) and falls back to the LLM_API_KEY environment variable; this file can store it and say whether it is set, and only
 llm.py reads the value. With no key, the provider library uses its own standard variable (ANTHROPIC_API_KEY and so on).
@@ -34,8 +36,9 @@ DATA = os.environ.get('JOB_APPS_DATA_DIR') or config.DATA_DIR
 PATH = os.path.join(DATA, 'llm_settings.json')
 KEYS_FILE = os.path.join(config.SECRETS_DIR, 'llm_keys.env')
 
-ROLES = ('screener', 'tailor', 'applicant', 'answerer')
-HELPER_ROLES = ('answerer',)  # the applicant's helper: an empty field follows the applicant's setting
+HELPER_ROLES = ('navigator', 'scout', 'decider', 'filler')  # the applicant's helpers: an empty field follows the applicant
+ROLES = ('screener', 'tailor', 'applicant') + HELPER_ROLES
+OLD_NAMES = {'decider': 'answerer'}  # a role's name in older settings files
 RETRY_ROLES = ('applicant',) + HELPER_ROLES
 PROVIDERS = ('anthropic', 'openai', 'gemini', 'openai-compatible')
 EFFORTS = ('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
@@ -94,10 +97,16 @@ def role(name, variant=''):
         if variant != 'retry' or name not in RETRY_ROLES:
             raise Err('only the applicant and its helpers have a retry variant')
         return {k: retry()[k] for k in ROLE_FIELDS}
-    own = {k: v for k, v in (_saved().get('roles') or {}).get(name, {}).items() if k in ROLE_FIELDS}
+    own = {k: v for k, v in saved_role(name).items() if k in ROLE_FIELDS}
     if name in HELPER_ROLES:
         return dict(role('applicant'), **{k: v for k, v in own.items() if v})
     return dict(DEFAULT_ROLE, **own)
+
+
+def saved_role(name):
+    """A role's saved fields (under its older name when the file predates it)."""
+    roles = _saved().get('roles') or {}
+    return dict(roles.get(name) or roles.get(OLD_NAMES.get(name, '')) or {})
 
 
 def pipeline():
@@ -178,6 +187,11 @@ def set_provider(**fields):
 def set_role(name, **fields):
     """Change a role's model or effort. A helper's empty value makes it follow the applicant again."""
     role(name)
+    d = _saved()
+    old = OLD_NAMES.get(name)
+    if old and old in (d.get('roles') or {}):  # move the role's fields from its older name first (its own win)
+        d['roles'][name] = dict(d['roles'].pop(old), **(d['roles'].get(name) or {}))
+        _write(d)
     if name in HELPER_ROLES:
         follow = [k for k, v in fields.items() if k in ROLE_FIELDS and not str(v).strip()]
         _unset(name, follow)
@@ -303,7 +317,7 @@ def as_json():
     """Everything the UI shows. The provider carries key_set (true/false), never the key."""
     roles = {n: role(n) for n in ROLES}
     for n in HELPER_ROLES:  # as saved: an empty field means "same as the applicant"
-        roles[n] = {k: ((_saved().get('roles') or {}).get(n) or {}).get(k) or '' for k in ROLE_FIELDS}
+        roles[n] = {k: saved_role(n).get(k) or '' for k in ROLE_FIELDS}
     return {'provider': dict(provider(), key_set=key_set()), 'roles': roles, 'retry': retry(), 'pipeline': pipeline(),
             'helper_roles': list(HELPER_ROLES), 'providers': list(PROVIDERS), 'efforts': list(EFFORTS), 'default_poll_minutes': DEFAULT_POLL_MINUTES}
 

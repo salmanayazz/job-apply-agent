@@ -53,7 +53,7 @@ import llm_settings  # noqa: E402
 llm_settings.set_key('sk-test-secret-key-12345')
 hook = 'https://discord.com/api/webhooks/123456789/abcDEF_token-xyz'
 s = agent_log.scrub('key sk-test-secret-key-12345 and %s here' % hook)
-check('API key and webhook URL are scrubbed', 'sk-test' not in s and 'webhooks' not in s and s.count('[redacted]') == 2, s)
+check('API key and webhook URL are scrubbed', 'sk-test' not in s and 'webhooks' not in s and s.count('[redacted]') + s.count('[secret]') == 2, s)
 check('a one-time-code result loses codes and links', agent_log.scrub('{"code": "483920", "age_min": 0.4} https://a.test/verify?t=9', True).count('483920') == 0
       and 'verify' not in agent_log.scrub('see https://a.test/verify?t=9', True))
 c = agent_log.scrub_cmd('cdp_act.py type --label "Password" --value hunter2 --nth 0')
@@ -116,24 +116,33 @@ else:
     def model(messages, info):
         step[0] += 1
         if step[0] == 1:
-            return ModelResponse(parts=[TextPart('Checking.'), ToolCallPart('shell', {'cmd': 'echo hello-from-tool'})])
+            return ModelResponse(parts=[TextPart('Checking.'), ToolCallPart('wait_for_text', {'text': 'hello-from-tool', 'seconds': 2})])
         if step[0] == 2:
-            return ModelResponse(parts=[ToolCallPart('shell', {'cmd': 'echo gmail_otp.py: 998877'})])
+            return ModelResponse(parts=[ToolCallPart('email_code', {})])
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {'status': 'APPLIED', 'reason': 'fine'})])
 
-    r = agents.run_role('applicant', task, model=FunctionModel(model))
-    ev = jsonfile.read_jsonl(os.path.join(agent_log.role_dir('applicant'), r.log.split('/')[1] + '.jsonl'))
-    kinds = [e['kind'] for e in ev]
+    r = agents.run_role('applicant', task, model=FunctionModel(lambda m, i: ModelResponse(parts=[ToolCallPart(i.output_tools[0].name, {'status': 'APPLIED', 'reason': 'fine'})])))
     check('run_role returns its log reference', r.ok and r.log.startswith('applicant/'), r)
-    check('events: start, text, calls, results, end', kinds[0] == 'start' and kinds[-1] == 'end' and kinds.count('tool_call') >= 3
-          and 'model_text' in kinds and kinds.count('tool_result') >= 2, kinds)
-    shell = [e for e in ev if e['kind'] == 'tool_call' and e['name'] == 'shell']
-    check('tool call args are logged', shell and shell[0]['args']['cmd'] == 'echo hello-from-tool', shell)
+
+    def model(messages, info, _m=model):
+        out = _m(messages, info)
+        if step[0] >= 3:
+            return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {'state': 'done', 'notes': 'fine'})])
+        return out
+    browser = lambda script, argv, timeout: (0, 'waited for %s' % argv[2])  # noqa: E731
+    runner = lambda argv, timeout: ('[{"code": "998877", "age_min": 0.2}]', '', 0)  # noqa: E731
+    r = agents.run_role('navigator', task, model=FunctionModel(model), browser=browser, runner=runner)
+    ev = jsonfile.read_jsonl(os.path.join(agent_log.role_dir('navigator'), r.log.split('/')[1] + '.jsonl'))
+    kinds = [e['kind'] for e in ev]
+    check('events: start, text, calls, results, end', r.ok and kinds[0] == 'start' and kinds[-1] == 'end' and kinds.count('tool_call') >= 3
+          and 'model_text' in kinds and kinds.count('tool_result') >= 2, (r.error, kinds))
+    calls = [e for e in ev if e['kind'] == 'tool_call' and e['name'] == 'wait_for_text']
+    check('tool call args are logged', calls and calls[0]['args']['text'] == 'hello-from-tool', calls)
     outs = [e['text'] for e in ev if e['kind'] == 'tool_result']
     check('tool results are logged', any('hello-from-tool' in t for t in outs), outs)
-    check('a gmail_otp.py result has its code removed', not any('998877' in t for t in outs), outs)
+    check('an email_code result has its code removed', not any('998877' in t for t in outs), outs)
     end = ev[-1]
-    check('end carries the typed output and counts', end['ok'] and end['output']['status'] == 'APPLIED' and end['requests'] == 3, end)
+    check('end carries the typed output and counts', end['ok'] and end['output']['state'] == 'done' and end['requests'] == 3, end)
     check('status idle and ok after the run', agent_log.role_status('applicant')['status'] == 'idle' and agent_log.role_status('applicant')['last_ok'])
     r = agents.run_role('applicant', task, model=FunctionModel(lambda m, i: (_ for _ in ()).throw(RuntimeError('endpoint down'))))
     last = jsonfile.read_jsonl(os.path.join(agent_log.role_dir('applicant'), r.log.split('/')[1] + '.jsonl'))[-1]

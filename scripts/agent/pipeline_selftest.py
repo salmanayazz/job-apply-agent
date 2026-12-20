@@ -128,7 +128,12 @@ def fake_script(name, *args, timeout=120):
         return 0, 'recorded'
     if name == 'diagnose.py':
         return 0, os.path.join(tmp, 'data')
+    if name == 'cdp_act.py' and args[0] == 'jobright-check':
+        return jobright['check'], 'NO_APPLY_BUTTON' if jobright['check'] == 3 else 'APPLY_BUTTON'
     return 0, ''
+
+
+jobright = {'check': 0}
 
 
 pipeline.run_script = fake_script
@@ -141,8 +146,7 @@ if HAVE_AI:
     notify.blocker_ping = lambda t: pings.append(t)
     row = pipeline.get('https://jobs.test/j/5')
     applied = TestModel(call_tools=[], custom_output_args={'status': 'APPLIED', 'reason': 'confirmation page', 'fields_fixed': ['phone']})
-    tailor = TestModel(call_tools=[], custom_output_args={'result': 'UNCHANGED'})
-    st, err = pipeline.apply_listing(row, tailor, applied)
+    st, err = pipeline.apply_listing(row, applied)
     writes = [c for c in calls if c[0] == 'record.py' and c[1] == 'write']
     check('the applicant result is recorded when it did not record itself', st == 'APPLIED' and not err and writes and writes[0][2] == 'APPLIED'
           and '--run-log' in writes[0] and '--company' in writes[0], (st, err, writes))
@@ -151,21 +155,39 @@ if HAVE_AI:
     import attempt
     import agent_log
     check('the service lines are kept in pipeline.log', any('applied-step Co5' in l for l in agent_log.pipeline_tail(20)))
-    aid = attempt.make_id('https://jobs.test/j/5', '2026-12-13T10:00:00Z')
-    attempt.save(attempt.new_meta(aid, url_key=attempt.ukey('https://jobs.test/j/5')))
+    check('code started the listing: its attempt folder exists for the listing', pipeline.newest_attempt('https://jobs.test/j/5') is not None)
     pipeline.set_state('https://jobs.test/j/5', 'queued')
-    pipeline.apply_listing(pipeline.get('https://jobs.test/j/5'), tailor, applied)
-    logs = attempt.load(aid).get('agent_logs') or []
-    check('the attempt points to the tailor and applicant logs', [x.split('/')[0] for x in logs] == ['tailor', 'applicant']
+    pipeline.apply_listing(pipeline.get('https://jobs.test/j/5'), applied)
+    logs = pipeline.newest_attempt('https://jobs.test/j/5').get('agent_logs') or []
+    check('the attempt points to the applicant\'s run log (the helpers are in it)', [x.split('/')[0] for x in logs] == ['applicant']
           and all(os.path.exists(agent_log.log_path(*x.split('/'))) for x in logs), logs)
 
     calls.clear()
     has['v'] = 'none'
     pipeline.set_state('https://jobs.test/j/2', 'queued')
     blocked = TestModel(call_tools=[], custom_output_args={'status': 'BLOCKED', 'reason': 'needs a fact', 'missing_fields': ['Hours per week']})
-    st, err = pipeline.apply_listing(pipeline.get('https://jobs.test/j/2'), tailor, blocked)
+    st, err = pipeline.apply_listing(pipeline.get('https://jobs.test/j/2'), blocked)
     check('BLOCKED with missing fields asks the owner', st == 'BLOCKED' and len(pings) == 1 and pings[0]['field'] == 'Hours per week'
           and len(questions.open_questions()) == 1, pings)
+
+    # Jobright: the check before the applicant, the mark after an APPLIED
+    jr = 'https://jobright.ai/jobs/info/' + 'a' * 24
+    pipeline.insert_new([dict(rowd(70, company='Jr Co'), url=jr, uk=jr)])
+    pipeline.set_state(jr, 'queued')
+    calls.clear()
+    has['v'] = 'none'
+    jobright['check'] = 3
+    st, err = pipeline.apply_listing(pipeline.get(jr), FunctionModel(lambda m, i: (_ for _ in ()).throw(RuntimeError('the applicant must not run'))))
+    w = [c for c in calls if c[:2] == ('record.py', 'write')]
+    check('a Jobright listing Jobright already counts as applied is recorded APPLIED without an applicant run',
+          st == 'APPLIED' and w and w[0][2] == 'APPLIED' and 'already applied on Jobright' in w[0] and pipeline.get(jr)['status'] == 'APPLIED', (st, err, w))
+    jobright['check'] = 0
+    calls.clear()
+    has['v'] = 'none'
+    pipeline.set_state(jr, 'queued')
+    st, err = pipeline.apply_listing(pipeline.get(jr), applied)
+    check('after an APPLIED on a Jobright listing, code marks it applied on Jobright', st == 'APPLIED' and ('cdp_act.py', 'jobright-applied') in calls, calls)
+    pipeline.set_state(jr, 'rejected')
 
     calls.clear()
     has['v'] = 'none'
@@ -173,7 +195,7 @@ if HAVE_AI:
 
     def crash(messages, info):
         raise RuntimeError('boom')
-    st, err = pipeline.apply_listing(pipeline.get('https://jobs.test/j/3'), tailor, FunctionModel(crash))
+    st, err = pipeline.apply_listing(pipeline.get('https://jobs.test/j/3'), FunctionModel(crash))
     w = [c for c in calls if c[0] == 'record.py' and c[1] == 'write']
     check('a crash is recorded FAILED with debug evidence', st == 'FAILED' and w and '--debug-dir' in w[0] and any(c[0] == 'diagnose.py' for c in calls), (st, calls))
 
@@ -184,7 +206,7 @@ if HAVE_AI:
 
     def auth(messages, info):
         raise ModelHTTPError(401, 'claude', {'error': 'bad key'})
-    st, err = pipeline.apply_listing(pipeline.get('https://jobs.test/j/4'), tailor, FunctionModel(auth))
+    st, err = pipeline.apply_listing(pipeline.get('https://jobs.test/j/4'), FunctionModel(auth))
     r = pipeline.get('https://jobs.test/j/4')
     check('a setup error requeues the listing and writes no record', st == '' and err and r['state'] == 'queued' and not [c for c in calls if c[1:2] == ('write',)], (st, err, dict(r)))
 else:
@@ -204,16 +226,24 @@ if HAVE_AI:
         pipeline.insert_new([rowd(n, company='Retry%d' % n)])
         pipeline.set_state(UK(n), 'queued')
 
+    START = {'v': '2026-12-13T10:00:00Z', 'meta': {}}
+
+    def fake_begin(url, name, run_log='', country='', location=''):
+        """attempt.begin_listing with a fixed start time, so the test knows each attempt's id."""
+        aid = attempt.make_id(url, START['v'])
+        attempt.save(attempt.new_meta(aid, url_key=attempt.ukey(url), started=START['v'], **START['meta']))
+        return aid
+    attempt.begin_listing = fake_begin
+
     def first_try(n, a1=None, **out):
-        """Run the first try of a fresh listing (a1: its attempt, as budget.py start would make it); `out` is the model's
-        answer (none: the agent crashes)."""
+        """Run the first try of a fresh listing (its attempt a1 is made by begin); `out` is the model's answer (none: the
+        agent crashes)."""
         listing(n)
-        if a1:
-            attempt.save(attempt.new_meta(a1, url_key=attempt.ukey(UK(n)), started='2026-12-13T10:00:00Z', reason='the school field would not fill', step='page 2'))
+        START['v'], START['meta'] = '2026-12-13T10:00:00Z', ({'reason': 'the school field would not fill', 'step': 'page 2'} if a1 else {})
         calls.clear()
         has['v'] = 'none'
         model = TestModel(call_tools=[], custom_output_args=out) if out else FunctionModel(crash)
-        pipeline.apply_listing(pipeline.get(UK(n)), tailor, model)
+        pipeline.apply_listing(pipeline.get(UK(n)), model)
         return pipeline.get(UK(n))
 
     check('no retry model: a crash is simply FAILED', first_try(30)['state'] == 'done')
@@ -252,21 +282,18 @@ if HAVE_AI:
     # the retry itself
     uk = got['url_key']
     a2 = attempt.make_id(uk, '2026-12-13T10:30:00Z')
-    attempt.save(attempt.new_meta(a2, url_key=attempt.ukey(uk), started='2026-12-13T10:30:00Z'))  # what budget.py start makes
-    seen, tailed, variants = [], [], []
+    START['v'], START['meta'] = '2026-12-13T10:30:00Z', {}  # the retry's own attempt, made by begin
+    seen, variants = [], []
 
     def spy(messages, info):
         seen.append(str(messages))
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {'status': 'APPLIED', 'reason': 'confirmation page'})])
 
-    def tailor_spy(messages, info):
-        tailed.append(1)
-        raise RuntimeError('tailor ran')
     agents.llm.model_for = lambda role, variant='': (variants.append((role, variant)), (FunctionModel(spy), {}))[1]
     has['v'] = 'FAILED attempts=1'
-    st, err = pipeline.apply_listing(pipeline.get(uk), FunctionModel(tailor_spy))
+    st, err = pipeline.apply_listing(pipeline.get(uk))
     r = pipeline.get(uk)
-    check('the retry skips the tailor and uses the retry model', st == 'APPLIED' and not tailed and variants == [('applicant', 'retry')], (st, tailed, variants))
+    check('the retry uses the retry model', st == 'APPLIED' and variants == [('applicant', 'retry')], (st, variants))
     check('the retry task says it is a second try, why, and to sign in', 'SECOND TRY' in seen[0] and 'the school field would not fill' in seen[0]
           and 'page 2' in seen[0] and 'sign in' in seen[0], seen[0][:300])
     check('after the retry the listing is done and nothing is pending', r['state'] == 'done' and r['status'] == 'APPLIED' and r['retry'] == 0
@@ -280,7 +307,8 @@ if HAVE_AI:
     other = UK(39)
     has['v'] = 'FAILED attempts=1'
     agents.llm.model_for = lambda role, variant='': (FunctionModel(crash), {})
-    st, err = pipeline.apply_listing(pipeline.get(other), FunctionModel(tailor_spy))
+    START['v'] = '2026-12-13T11:00:00Z'
+    st, err = pipeline.apply_listing(pipeline.get(other))
     r = pipeline.get(other)
     check('a retry that fails is done FAILED, not queued again', st == 'FAILED' and r['state'] == 'done' and r['retry'] == 0, dict(r))
 

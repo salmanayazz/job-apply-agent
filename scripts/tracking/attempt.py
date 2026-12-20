@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """One folder per application attempt, so every listing a run touched can be reviewed later (ui/ reads these).
 
+  attempt.py begin URL "Company - role" [RUN_LOG] [COUNTRY] [LOCATION]
+                                 start a listing: its clock file, its answers file and its attempt (the pipeline does
+                                 this before the applicant runs)
   attempt.py posting [--tab N]   save the open tab as this listing's job posting (the employer's page, never the
                                  aggregator's): posting.html (scripts stripped) and posting.txt (the job description text)
   attempt.py show                print the current attempt's meta.json
@@ -12,7 +15,7 @@ Folder: ~/run_logs/applications/<id>/ (env JOB_APPS_RECORDS), id = <start, compa
                 (+ audited_by owner|claude, audited_at, audit_note); manual = applied by hand (scripts/tracking/manual.py)
   posting.html  posting.txt     from `attempt.py posting`
   resume.pdf    copy of the exact file uploaded as the resume (taken from the answers log when the outcome is recorded)
-Written by: budget.py start (creates it), attempt.py posting, record.py write (finishes it). Never raises into callers.
+Written by: begin_listing (creates it), attempt.py posting, record.py write (finishes it). Never raises into callers.
 """
 import datetime
 import glob
@@ -33,6 +36,7 @@ import answers  # noqa: E402
 DIR = os.environ.get('JOB_APPS_RECORDS') or os.path.join(config.RUN_LOGS, 'applications')
 RUN_LOGS = os.environ.get('JOB_APPS_RUN_LOGS') or config.RUN_LOGS
 PORTFOLIO = os.environ.get('JOB_APPS_PORTFOLIO') or config.PORTFOLIO
+CLOCK = os.path.join(config.SCRATCH, 'listing_clock')  # when the listing started (simplify_autofill.py reads it)
 ID_RX = re.compile(r'^\d{8}T\d{6}Z_[0-9a-f]{12}$')
 CA_LOC = re.compile(r'canada|(^|[ ,])(on|bc|qc|ab|ns|mb|sk|nb|nl|pe)$|ontario|british columbia|quebec|alberta|toronto|vancouver|'
                     r'montreal|ottawa|waterloo|calgary|edmonton|burnaby', re.I)
@@ -124,6 +128,17 @@ def current_id():
 
 # ---- writers ---------------------------------------------------------------------------------------------------------
 
+def begin_listing(url, name, run_log='', country='', location=''):
+    """Start a listing: the clock file, the answers file (answers.py) and the attempt folder. Returns the attempt id or None."""
+    try:
+        os.makedirs(os.path.dirname(CLOCK), exist_ok=True)
+        with open(CLOCK, 'w') as f:
+            f.write(str(time.time()))
+    except OSError:
+        pass
+    return start(answers.set_current(url, name), run_log, country, location)
+
+
 def start(c, run_log='', country='', location=''):
     """Create the attempt for the listing answers.set_current just started. Returns its id or None."""
     try:
@@ -167,8 +182,8 @@ def store_posting(aid, page_html, url=None):
 def cmd_posting(argv):
     aid = current_id()
     if not aid or load(aid) is None:
-        print('ERROR: no listing started in the last 2 hours: run budget.py start --listing URL --name "Company - role" '
-              '--run-log FILE first')
+        print('ERROR: no listing started in the last 2 hours (the pipeline starts one before the applicant runs; '
+              'by hand: attempt.py begin URL "Company - role")')
         return 1
     tab = argv[argv.index('--tab') + 1] if '--tab' in argv else None
     import browser
@@ -222,7 +237,7 @@ def finish(key, status, reason='', attempts=None, step='', detail='', debug_dir=
         c = answers.current()
         ts = now()
         m = None
-        if c and ukey(c['url']) == key:  # the listing budget.py started (its folder may predate attempt.py: make it)
+        if c and ukey(c['url']) == key:  # the listing begin_listing started (its folder may predate attempt.py: make it)
             aid = make_id(c['url'], c['started'])
             company, role = split_name(c.get('name'))
             m = load(aid) or new_meta(aid, listing_url=c['url'], url_key=key, started=c['started'], company=company, role=role,
@@ -423,6 +438,10 @@ def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else ''
     if cmd == 'posting':
         sys.exit(cmd_posting(sys.argv[2:]))
+    if cmd == 'begin' and len(sys.argv) >= 4:
+        aid = begin_listing(*sys.argv[2:7])
+        print('attempt %s' % (aid or 'NOT created'))
+        sys.exit(0 if aid else 1)
     if cmd == 'show':
         aid = current_id()
         print(json.dumps(load(aid) if aid else None, indent=2, ensure_ascii=False))

@@ -170,7 +170,7 @@ def model(messages, info):
 
 
 import agents  # noqa: E402
-agent = Agent(FunctionModel(model), **agents.history_kwargs())
+agent = Agent(FunctionModel(model), **agents.history_kwargs('screener'))
 
 
 @agent.tool_plain

@@ -78,8 +78,8 @@ try:
                               '<p>About the role: build reliable services.</p><ul><li>Python</li><li>Go</li></ul>'
                               '<script>tracking()</script>'})
     post = T.open(url=srv.url('/jobs/42'), wait=1.5)
-    subprocess.run([sys.executable, config.script('budget.py'), 'start', '--listing', 'https://jobright.ai/jobs/info/' + 'd' * 24,
-                    '--name', 'Acme - SWE Intern', '--run-log', '2026-11-21T00-00-00Z.jsonl'], capture_output=True, text=True, env=T.env)
+    subprocess.run([sys.executable, config.script('attempt.py'), 'begin', 'https://jobright.ai/jobs/info/' + 'd' * 24,
+                    'Acme - SWE Intern', '2026-11-21T00-00-00Z.jsonl'], capture_output=True, text=True, env=T.env)
     p = subprocess.run([sys.executable, config.script('attempt.py'), 'posting', '--tab', post.id],
                        capture_output=True, text=True, env=T.env, timeout=120)
     m = json.loads(subprocess.run([sys.executable, config.script('attempt.py'), 'show'], capture_output=True, text=True, env=T.env).stdout or 'null') or {}

@@ -5,7 +5,7 @@
   pipeline.py status [--json]          states, today's count, pause flag, last reads, open questions
   pipeline.py pause | resume           stop or restart the screener and the apply worker (collectors keep reading)
   pipeline.py screen-one URL [--dry-run]   screen one listing now (a dry run records nothing)
-  pipeline.py apply-one URL            tailor and apply to one listing now (ignores pause and the daily cap)
+  pipeline.py apply-one URL            apply to one listing now (ignores pause and the daily cap)
   pipeline.py digest [--day D]         send the daily digest now
 
 Three stages joined by data/pipeline.db (SQLite):
@@ -14,9 +14,11 @@ Three stages joined by data/pipeline.db (SQLite):
   screener     per new listing: the fixed rules of screen_queue.py, then the screener LLM -> 'queued' or 'rejected'
                (a reject is recorded INELIGIBLE with 2 attempts and a reason starting 'prescreen')
   apply worker one listing at a time (there is one browser): owner reapply requests first, then pending retries, then
-               queued listings, one company per day; the tailor role, then the applicant role, then the checks the
-               pipeline makes after each try. A FAILED a stronger model could fix is queued once more for the applicant's retry model.
-States: new -> screening -> queued | rejected -> tailoring -> applying -> done.
+               queued listings, one company per day. Code starts the listing (attempt folder, clean tabs, the Jobright
+               check), the applicant role applies (its helpers do the browser work, the tailor runs inside it), then code
+               writes the final record and evidence. A FAILED a stronger model could fix is queued once more for the
+               applicant's retry model.
+States: new -> screening -> queued | rejected -> applying -> done ('tailoring' in older databases counts as applying).
 The run log of a day is ~/run_logs/<UTC instant of local midnight>.jsonl (e.g. 2026-12-13T08-00-00Z in Vancouver), so a day is one round in the review UI.
 Standard library only here; the LLM parts (agents.py) load when they are first needed.
 """
@@ -41,7 +43,7 @@ import sources  # noqa: E402
 
 DATA = os.environ.get('JOB_APPS_DATA_DIR') or config.DATA_DIR
 DB = os.path.join(DATA, 'pipeline.db')
-STATES = ('new', 'screening', 'queued', 'rejected', 'tailoring', 'applying', 'done')
+STATES = ('new', 'screening', 'queued', 'rejected', 'applying', 'done')
 SCREEN_TRIES = 3          # LLM failures before a listing is queued without the LLM's say
 SCREEN_WORKERS = 4       # listings screened at once (screener_step claims its row under BEGIN IMMEDIATE, so workers never share one)
 IDLE_SECONDS = 30
@@ -373,27 +375,45 @@ def write_record(row, status, reason, run_log, step='', debug_dir='', detail='',
     return run_script('record.py', *args, timeout=60)
 
 
+def is_jobright(url):
+    return bool(re.match(r'https?://([\w-]+\.)*jobright\.ai/', url or ''))
+
+
+def begin(row, run_log):
+    """Start a listing in code: clean tabs, its attempt folder and clock, and the Jobright check. Returns a status when
+    the listing is settled already (Jobright shows it as applied), else ''."""
+    import attempt
+    try:
+        close_tabs()
+    except Exception as e:
+        log('closing tabs failed: %s' % e)
+    attempt.begin_listing(row['url'], '%s - %s' % (row['company'], row['title']), run_log, row.get('country', ''), row.get('location', ''))
+    if is_jobright(row['url']):
+        run_script('cdp_act.py', 'goto', row['url'], timeout=90)
+        code, out = run_script('cdp_act.py', 'jobright-check', timeout=60)
+        if code == 3:
+            write_record(row, 'APPLIED', 'already applied on Jobright', run_log, 'listing page', apply_url=row['url'])
+            return 'APPLIED'
+    return ''
+
+
 def post_steps(row, res, run_log):
-    """After each try: make sure the record is right, evidence exists, tabs are closed.
-    Returns the final status string."""
+    """After each try: the final record (with debug evidence for FAILED and UNCONFIRMED), the Jobright mark, clean
+    tabs. Returns the final status string."""
     uk = row['uk']
     out = res.output
     if out is None:  # the agent crashed, ran out of requests or time
-        why = 'agent error: %s' % res.error
-        folder = diagnose(row['company'], 'applicant returned no result: %s (ran %d s)' % (res.error, res.seconds))
-        write_record(row, 'FAILED', why[:300], run_log, 'agent crashed', folder, '%s\nran %d s, %d model requests' % (res.error, res.seconds, res.requests))
         status = 'FAILED'
+        folder = diagnose(row['company'], 'applicant returned no result: %s (ran %d s)' % (res.error, res.seconds))
+        write_record(row, 'FAILED', ('agent error: %s' % res.error)[:300], run_log, 'agent crashed', folder,
+                     '%s\nran %d s, %d model requests' % (res.error, res.seconds, res.requests))
     else:
         status = out.status
-        have = record_has(uk)
-        if have in ('NONE', 'PENDING') or have != status:
-            write_record(row, status, out.reason[:300], run_log, out.step, out.debug_dir, out.reason, out.fields_fixed, out.apply_page_url)
-        if status in ('FAILED', 'UNCONFIRMED') and not out.debug_dir:
-            folder = diagnose(row['company'], 'agent gave no debug evidence: ' + out.reason)
-            m = newest_attempt(uk)
-            if folder and m:
-                import attempt
-                attempt.update(m['id'], debug_dir=folder)
+        folder = diagnose(row['company'], out.reason) if status in ('FAILED', 'UNCONFIRMED') else ''
+        if record_has(uk) != status:
+            write_record(row, status, out.reason[:300], run_log, out.step, folder, out.detail or out.reason, out.fields_fixed, out.apply_page_url)
+        if status == 'APPLIED' and is_jobright(row['url']):
+            run_script('cdp_act.py', 'jobright-applied', timeout=120)
         if status == 'APPLIED' and not _in_applied(uk):
             log('WARNING: %s - %s is APPLIED but not in applied_jobs.txt' % (row['company'], row['title']))
     try:
@@ -436,54 +456,49 @@ class ApplyLock:
             self.f.close()
 
 
-def apply_listing(r, tailor_model=None, applicant_model=None):
-    """Tailor and apply to one DB row, then the post steps. A pending retry skips the tailor (the first try's resume is
-    reused) and runs the applicant on the retry model. Returns (status, blocker error or '')."""
+def apply_listing(r, applicant_model=None, helpers=None):
+    """Apply to one DB row, then the post steps. A pending retry runs the applicant and its helpers on the retry model
+    and skips the tailor (the first try's resume is reused). Returns (status, blocker error or '').
+    helpers ({role: model}) is for the selftests."""
     import questions
     import agents
+    import attempt
     row = qrow(r)
     uk = r['url_key']
     is_retry = bool(r['retry'])
     variant = 'retry' if is_retry else ''
     run_log = ensure_run_log()
+    res = None
     with ApplyLock():
         ok, out = start_browser()
         if not ok:
             return '', 'browser would not start: ' + out
-        t = None
-        if is_retry:
-            set_state(uk, 'applying', day=today())
-        else:
-            set_state(uk, 'tailoring', day=today())
-            t = agents.run_role('tailor', agents.listing_task(row), model=tailor_model)
-            log('tailor %s: %s' % (r['company'], t.output.result if t.ok else t.error))  # informational: never stops the listing
-            set_state(uk, 'applying')
-        task = agents.listing_task(row, run_log, 'The agent browser is already started.' + (('\n\n' + retry_note(r)) if is_retry else ''))
-        res = agents.run_role('applicant', task, model=applicant_model, variant=variant, row=row)
-        if not res.ok and is_blocker(res.error):
-            set_state(uk, 'queued', 'waiting: ' + res.error[:200], day='')
-            return '', res.error
-        status = post_steps(row, res, run_log)
+        set_state(uk, 'applying', day=today())
+        status = begin(row, run_log)
+        if not status:
+            task = agents.listing_task(row, retry_note(r) if is_retry else '')
+            res = agents.run_role('applicant', task, model=applicant_model, variant=variant, row=row, run_log=run_log, helpers=helpers)
+            if not res.ok and is_blocker(res.error):
+                set_state(uk, 'queued', 'waiting: ' + res.error[:200], day='')
+                return '', res.error
+            status = post_steps(row, res, run_log)
     m = newest_attempt(uk)
     prev = r['attempt'] if is_retry else ''
     if m and m['id'] != prev:  # (a retry that never started its own attempt must not overwrite the first one)
-        import attempt
         info = {'model': agents.model_label('applicant', applicant_model, variant), 'try': 2 if is_retry else 1}
         if is_retry and prev:
             info['previous_attempt'] = prev
             attempt.update(prev, next_attempt=m['id'])
         attempt.update(m['id'], **info)
-    logs = [x.log for x in (t, res) if x and x.log]
-    if m and logs:
-        import attempt
+    if m and res is not None and res.log:
         old = (m.get('agent_logs') or []) if m['id'] == prev else []
-        attempt.update(m['id'], agent_logs=old + logs)  # 'role/id' of each run log, for the attempt view
-    if res.ok and res.output.status == 'BLOCKED' and res.output.missing_fields:
+        attempt.update(m['id'], agent_logs=old + [res.log])  # 'role/id' of the run log, for the attempt view
+    if res is not None and res.ok and res.output.status == 'BLOCKED' and res.output.missing_fields:
         import notify
         for label in res.output.missing_fields[:5]:
             notify.question_ping(questions.ask(m['id'] if m else '', row, label))
-    reason = ((res.output.reason if res.ok else res.error) or '')
-    if not is_retry and status == 'FAILED' and retry_wanted(r, res):
+    reason = ((res.output.reason if res.ok else res.error) if res is not None else 'already applied on Jobright') or ''
+    if res is not None and not is_retry and status == 'FAILED' and retry_wanted(r, res):
         model = llm_settings.retry()['model']
         set_state(uk, 'queued', ('retry with %s: %s' % (model, reason))[:300], status='', retry=1, retried=1, reapply=0, day='',
                   attempt=m['id'] if m else '')
@@ -544,7 +559,7 @@ def applier_step(stop):
 # ---- the service ---------------------------------------------------------------------------------------------------
 
 def recover():
-    """After a restart: listings left mid-stage go back (screening -> new; tailoring/applying -> queued unless a record exists)."""
+    """After a restart: listings left mid-stage go back (screening -> new; applying -> queued unless a record exists)."""
     with connect() as c:
         c.execute("UPDATE listings SET state='new' WHERE state='screening'")
         stuck = c.execute("SELECT * FROM listings WHERE state IN ('tailoring','applying')").fetchall()
