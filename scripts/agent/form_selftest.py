@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Self-test for form.py: reading a page, the decider's message, the commands that set answers, applying them, and
+"""Self-test for form.py: reading a page, the questions as agents get them, the commands that set answers, applying them, and
 comparing what the page shows. The page is a fake (selftest_page.FakePage): no browser, no model."""
 import json
 import os
@@ -56,16 +56,14 @@ many = form.prepare({'questions': [question('e1', 'Country', 'select', options=[
 check('a long native select keeps the first MAX_OPTIONS and the chosen one, and says so',
       len(many['options']) == form.MAX_OPTIONS + 1 and many['options'][-1]['text'] == 'C70' and '80 options, first 60 shown' in many['options_note'])
 
-# 2. the decider's message
+# 2. the questions as the agents get them
 import portfolio  # noqa: E402
 cq = form.compact_question(by['g:e20'])
 check('a button row with no selected state says so; options of a group carry refs', cq['options'][0] == {'ref': 'e20', 'text': 'Yes', 'selected': 'unknown'}, cq)
 check('a date input is told its format', form.compact_question(question('e9', 'Start', 'date', id='e9'))['format'] == 'YYYY-MM-DD')
-L.answered = [[1, 'Phone', '604']]
-msg = form.decider_message(L, p, p['questions'], 'a popup is open', ['[e1] set "1"'])
-check('the message has the listing, date, resume path, rulings, notes, earlier answers and the page as marked data',
-      all(s in msg for s in ('Company: Acme', 'Graduation date for this application: May 2028', '- resume: /pf/resume_may2028.pdf',
-                             'RULINGS BY THE APPLICANT', 'a popup is open', 'ANSWERS GIVEN ON EARLIER PAGES', '<<QUESTIONS>>', '<<JOB POSTING>>')), msg[:600])
+cq2 = form.compact_question(dict(by['g:e20'], seen='Yes'), refs=False)
+check('without refs the options are texts only; a value the scout saw is kept', cq2['options'][0] == {'text': 'Yes', 'selected': 'unknown'}
+      and cq2['seen'] == 'Yes', cq2)
 
 # 3. comparing values
 Q = lambda **k: dict(dict(ref='e9', id='e9', label='x', type='text', filled=True, value=''), **k)  # noqa: E731
@@ -128,6 +126,14 @@ done2 = form.apply(L, items, form.read_page(L))
 check('a second apply only retries what is still wrong', set(done2) == {'e5'}, done2)
 page.next_step()
 check('the same URL showing another step is a changed page', form.check_report(state, form.read_page(L))['gone'])
+pg2 = FakePage()
+p2 = form.read_page(listing(pg2))
+qs2 = [dict(q, required=True) if q['id'] == 'e6' else q for q in p2['questions']]  # the scout says City is required
+r2 = form.check_report(form.PageState(1, pg2.url, 'k', qs2), p2)
+check('the check counts a question the scout marked required', 'e6' in [q['id'] for q in r2['undecided']]
+      and 'e4' not in [q['id'] for q in r2['undecided']], [q['id'] for q in r2['undecided']])
+r3 = form.check_report(form.PageState(1, pg2.url, 'k', qs2, {'e2': P('e2', 'Country', 'dropdown', 'skip')}), p2)
+check('a required question answered skip is still empty', 'e2' in [q['id'] for q in r3['empty']] and 'e2' not in [q['id'] for q in r3['undecided']], r3['empty'])
 check('an ID-shaped value is refused before any command', form.apply_one(L, question('e9', 'x', id='e9'), '123-45-6789')[0].startswith('refused'))
 
 # 6. a required document slot
@@ -137,12 +143,9 @@ open(portfolio.DOCUMENTS['transcript'][0], 'w').write('SECRET-TRANSCRIPT-CONTENT
 pg = {'questions': [question('e8', 'Please upload your college/university transcript', 'file', required=True, value='stray.pdf', id='e8'),
                     question('e9', 'Cover letter', 'file', required=True, id='e9')]}
 its = {'e8': P('e8', 'Please upload your college/university transcript', 'file', 'skip')}
-probs = [['missing_fact', 'Please upload your college/university transcript', 'no transcript'], ['missing_fact', 'Cover letter', 'needs a cover letter file']]
-changed = form.force_documents(its, pg, probs)
-check('a skipped required transcript slot is set to the transcript path and its problem dropped',
-      its['e8'].action == 'set' and its['e8'].value == portfolio.DOCUMENTS['transcript'][0] and [x[1] for x in probs] == ['Cover letter'] and changed, (its, probs))
-msg = form.decider_message(L, {'questions': [], 'url': 'u'}, [])
-check('FILES ON HAND lists paths, never contents', '- transcript: ' + portfolio.DOCUMENTS['transcript'][0] in msg and 'SECRET-TRANSCRIPT' not in msg)
+changed = form.force_documents(its, pg['questions'])
+check('a skipped required transcript slot is set to the transcript path; a document not on hand is left alone',
+      its['e8'].action == 'set' and its['e8'].value == portfolio.DOCUMENTS['transcript'][0] and 'e9' not in its and changed == [pg['questions'][0]['label']], (its, changed))
 os.remove(portfolio.DOCUMENTS['transcript'][0])
 
 b = form.BriefItem('e2', 'Country', 'dropdown', 'United States')

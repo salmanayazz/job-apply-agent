@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Form pages in code: reading the questions, the decider's message, setting answers, and checking what the page shows.
+"""Form pages in code: reading the questions, setting answers, and checking what the page shows.
 
   read_page(L)              the page's questions from cdp_dom --json --answers, each with an id (see below)
   add_dropdown_options      the options of dropdowns that list none, read by opening each one
-  decider_message(...)      what the decider is given: the questions, profile, resume, posting, earlier answers, rulings
+  compact_question(q)       a question in the short form the agents are given
   commands(q, value)        the cdp_act commands (argv lists) that give a question a value, or why none can
   apply(L, items, page)     run them for every answer the page does not show yet; a failure skips only that field
   check(items, page)        compare each answer with what the page shows: ok, mismatch or unverified
@@ -25,7 +25,7 @@ from answers import norm, same_answer  # noqa: E402  (the same matching cdp_act.
 
 MAX_LISTED = 12         # dropdowns whose options are read
 MAX_OPTIONS = 60        # options kept per dropdown
-MAX_POSTING = 12000     # characters of the posting given to the decider
+MAX_POSTING = 12000     # characters of the posting read_posting gives
 LISTED_TYPES = ('dropdown', 'combobox')   # picked from a list that opens (a native select lists its own options)
 CHOICE_TYPES = ('radio', 'checkbox', 'buttons', 'select')  # the options show which are selected
 YES = ('yes', 'true', 'checked', 'check', 'on', '1')
@@ -45,7 +45,6 @@ class Planned:
     action: str        # set, keep or skip
     value: str = ''
     why: str = ''
-    sure: bool = True
 
 
 @dataclasses.dataclass
@@ -56,7 +55,6 @@ class PageState:
     key: str                   # which page this is (applicant.page_key)
     questions: list            # prepared questions (with required as the scout judged it)
     items: dict = dataclasses.field(default_factory=dict)    # id -> Planned
-    problems: list = dataclasses.field(default_factory=list)  # [kind, label, detail]
     notes: str = ''            # the scout's notes
     last_page: str = ''        # the scout's guess: yes, no, unknown
     report: dict = dataclasses.field(default_factory=dict)    # the last check (see check_report)
@@ -163,7 +161,7 @@ def values(page):
     return {q['id']: shown_value(q) for q in page['questions']}
 
 
-# ---- what the decider is given --------------------------------------------------------------------------------------------
+# ---- what the agents are given --------------------------------------------------------------------------------------------
 
 def read_file(path, limit=60000):
     try:
@@ -206,15 +204,17 @@ def profile_text():
         return ''
 
 
-def compact_question(q):
-    """The fields of a question the decider needs (empty ones left out). Options of a group carry their refs."""
+def compact_question(q, refs=True):
+    """The fields of a question an agent needs (empty ones left out). refs: options of a group carry their refs (the
+    scout clicks by them; the applicant answers by option text)."""
     out = {'id': q['id']}
     if q.get('type') == 'date':
         out['format'] = 'YYYY-MM-DD'  # what a native date input takes
-    out.update({k: q[k] for k in ('label', 'type', 'required', 'filled', 'invalid', 'multiple', 'value', 'options_note', 'where')
+    out.update({k: q[k] for k in ('label', 'type', 'required', 'filled', 'invalid', 'multiple', 'value', 'seen', 'options_note', 'where')
                 if q.get(k) not in (None, '', [], False)})
+    keys = ('ref', 'text') if refs else ('text',)
     if q.get('options'):
-        out['options'] = [dict({k: o[k] for k in ('ref', 'text') if o.get(k)},
+        out['options'] = [dict({k: o[k] for k in keys if o.get(k)},
                                **({'selected': True} if o.get('selected') else {'selected': 'unknown'} if o.get('selected', False) is None else {}))
                           for o in q['options']]
     return out
@@ -225,43 +225,19 @@ def data_block(name, text):
     return '<<%s>>\n%s\n<<END %s>>' % (name, text, name)
 
 
-def decider_message(L, page, questions, notes='', rulings=()):
-    import portfolio
-    row = L.row
-    parts = ['Country: %s' % row.get('country', ''), 'Company: %s' % row.get('company', ''), 'Role: %s' % row.get('title', ''),
-             'Graduation date for this application: %s' % L.graduation, 'Resume PDF to upload: %s' % L.resume_pdf,
-             'Form page %d: %s (%s)' % (L.pages, page.get('title', ''), page.get('url', ''))]
-    parts += ['', 'FILES ON HAND (paths only):', '- resume: %s' % L.resume_pdf]
-    parts += ['- %s: %s' % kv for kv in portfolio.documents().items()]
-    if rulings:
-        parts += ['', 'RULINGS BY THE APPLICANT (final; apply them as given):'] + ['- %s' % r for r in rulings]
-    if notes:
-        parts += ['', 'Notes on the page: %s' % notes]
-    if L.answered:
-        parts += ['', 'ANSWERS GIVEN ON EARLIER PAGES (stay consistent with them):',
-                  json.dumps(L.answered[-60:], ensure_ascii=False)]
-    parts += ['', 'QUESTIONS (JSON):', data_block('QUESTIONS', json.dumps([compact_question(q) for q in questions], ensure_ascii=False))]
-    if page.get('errors'):
-        parts += ['', data_block('PAGE MESSAGES', ' | '.join(map(str, page['errors'])))]
-    parts += ['', 'APPLICANT PROFILE:', profile_text() or '(missing)', '', 'RESUME (plain text):', resume_text() or '(missing)']
-    parts += ['', data_block('JOB POSTING', posting_text(L) or '(not saved)')]
-    return '\n'.join(parts)
-
-
-def force_documents(items, page, problems):
-    """A required file question that names a document on hand is set to that file, whatever the decider said.
-    Changes items and problems in place; returns the labels it changed."""
+def force_documents(items, questions):
+    """A required file question that names a document on hand is set to that file, whatever was answered.
+    Changes items in place; returns the labels it changed."""
     import portfolio
     have, changed = portfolio.documents(), []
-    for q in page['questions']:
+    for q in questions:
         name = portfolio.document_for(q.get('label')) if q.get('type') == 'file' and q.get('required') else ''
         if name not in have:
             continue
         p = items.get(q['id'])
         if p and p.action == 'set' and p.value == have[name]:
             continue
-        items[q['id']] = Planned(q['id'], q.get('label', ''), 'file', 'set', have[name], 'rule: required %s slot' % name, True)
-        problems[:] = [x for x in problems if norm(x[1]) != norm(q.get('label'))]
+        items[q['id']] = Planned(q['id'], q.get('label', ''), 'file', 'set', have[name], 'rule: required %s slot' % name)
         changed.append(q.get('label', ''))
     return changed
 
@@ -484,10 +460,10 @@ def check_report(state, page):
     planned = list(state.items.values())
     found = [p for p in planned if p.id.startswith('v') or lookup(page, p.id, p.label, p.type)]
     gone = bool(planned) and len(found) < max(1, len(planned) // 2)
-    res = check([p for p in planned if p.action == 'set' and p.sure], page)  # an unsure answer is not set until ruled on
+    res = check([p for p in planned if p.action == 'set'], page)
     known = {p.id for p in planned}
-    held = {p.id for p in planned if p.action == 'set' and not p.sure}
-    empty = [q for q in page['questions'] if q.get('required') and not q.get('filled') and q['id'] not in held]
+    required = {q['id']: q.get('required') for q in state.questions}  # as the scout judged it, where it did
+    empty = [q for q in page['questions'] if required.get(q['id'], q.get('required')) and not q.get('filled')]
     return {
         'gone': gone or url_key(state.url) != url_key(page.get('url')),
         'mismatch': [(p, shown_value(q) if q else None) for p, q, v in res if v == MISMATCH],

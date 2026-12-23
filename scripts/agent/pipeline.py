@@ -476,7 +476,7 @@ def apply_listing(r, applicant_model=None, helpers=None):
         set_state(uk, 'applying', day=today())
         status = begin(row, run_log)
         if not status:
-            task = agents.listing_task(row, retry_note(r) if is_retry else '')
+            task = agents.applicant_task(row, retry_note(r) if is_retry else '')
             res = agents.run_role('applicant', task, model=applicant_model, variant=variant, row=row, run_log=run_log, helpers=helpers)
             if not res.ok and is_blocker(res.error):
                 set_state(uk, 'queued', 'waiting: ' + res.error[:200], day='')

@@ -21,7 +21,7 @@ import config  # noqa: E402  (every scripts/ subfolder on sys.path, .env read)
 import jsonfile  # noqa: E402
 
 ROLES = ('screener', 'tailor', 'applicant')  # the run logs the UI lists (the tailor's older logs; it now logs inside the applicant's)
-HELPER_ROLES = ('navigator', 'scout', 'decider', 'filler')  # logged inside the applicant's run; their own logs only from selftests
+HELPER_ROLES = ('navigator', 'scout', 'filler')  # logged inside the applicant's run; their own logs only from selftests
 KEEP = 300                 # newest logs kept per role
 STALE_SECONDS = 20 * 60    # a running log not written for this long means the process died
 TRIM = 2000                # characters kept per text field
@@ -172,7 +172,7 @@ class RunLog:
 
     def node(self, node, agent=''):
         """Log what a graph node of a Pydantic AI run holds: the model's text and tool calls, or the tool results.
-        agent: the helper that ran it (navigator, tailor, scout, decider, filler); its events are tagged [agent] in the
+        agent: the helper that ran it (navigator, tailor, scout, filler); its events are tagged [agent] in the
         same transcript."""
         tag = '[%s] ' % agent if agent else ''
         try:

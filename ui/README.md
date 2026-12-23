@@ -79,7 +79,7 @@ python3 ui/review.py sources                                    # the job source
 python3 ui/review.py source <id> on|off                         # turn one on or off for the next runs
 python3 ui/review.py settings                                   # LLM provider, role and pipeline settings (the API key is never shown)
 python3 ui/review.py set-provider [--provider P] [--base-url U] [--api-key-stdin]  # the one provider (and key) all roles use
-python3 ui/review.py set-role <screener|tailor|applicant|navigator|scout|decider|filler> [--model M] [--effort E]
+python3 ui/review.py set-role <screener|tailor|applicant|navigator|scout|filler> [--model M] [--effort E]
 python3 ui/review.py set-pipeline [--preferences T] [--digest-hour H] [--timezone ZONE] [--poll SOURCE=MINUTES ...]
 python3 ui/review.py models                                     # the model ids the provider offers
 python3 ui/review.py test-endpoint                              # list the models, then one tool call + one image per distinct role model
@@ -100,7 +100,7 @@ There is no login: anyone on the private network can read the applications and s
 - `POST /api/attempts/<id>` `{"verdict", "notes"}`; `POST /api/attempts/<id>/audit` `{"audited", "by", "note"}`;
   `POST|DELETE /api/attempts/<id>/reapply`; `POST /api/refresh`
 - `GET /api/sources` → `[{id, name, description, enabled, changed_at}]`; `POST /api/sources/<id>` `{"enabled": true|false}`
-- `GET /api/settings` → `{provider: {provider, base_url, key_set}, roles: {screener|tailor|applicant|navigator|scout|decider|filler: {model, effort}} (a helper field left unset follows the applicant's; an old answerer entry is read as the decider), helper_roles: [roles that follow the applicant when unset], retry: {model, effort, all}, pipeline: {preferences, poll, paused, context_tokens (the applicant model's context window, default 200000; it sizes the applicant's history),
+- `GET /api/settings` → `{provider: {provider, base_url, key_set}, roles: {screener|tailor|applicant|navigator|scout|filler: {model, effort}} (a helper field left unset follows the applicant's), helper_roles: [roles that follow the applicant when unset], retry: {model, effort, all}, pipeline: {preferences, poll, paused, context_tokens (the applicant model's context window, default 200000; it sizes the applicant's history),
   digest_hour (local), timezone}, providers, efforts, sources: [... poll_minutes]}`; `POST /api/settings` `{provider: {provider, base_url, api_key?}, roles: {<role>: {model, effort}}, retry: {model, effort, all}, pipeline: {...}}`
   (an API key is write-only: it is stored in the secrets folder and never returned); `GET /api/settings/models` → `{ok, models, error}` (the saved provider's model ids); `POST /api/settings/test` → `{endpoint: {ok, models_count, error}, roles: {<role>: {model, tool_calling, image_input, error}}}` (each distinct model probed once)
 - `GET /api/pipeline` → queue counts per state, the listings in flight and done today, last read per source, open question count;

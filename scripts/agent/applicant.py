@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""The applicant's tools. The applicant never touches the page: each tool runs helpers and checks their work in code.
+"""The applicant's tools. The applicant never touches the page: its tools run helpers and check their work in code.
 
   navigate(goal)          the navigator works toward a goal (one conversation per listing, continued each call)
   read_posting()          the employer posting the navigator saved
-  choose_resume(...)      the graduation date for the posting's limits, the tailor (first try only), the resume PDF;
-                          starts the 15 minute clock
-  fill_page(notes)        one form page: Simplify (once per page), scout, decider, code sets the sure answers, the filler
-                          sets what code could not, code checks the page; returns what is unsure, wrong or missing
-  rule(rulings)           the applicant's rulings on unsure answers and problems, applied the same way
+  choose_resume(...)      the graduation date for the posting's limits, the tailor (first try only), the resume PDF
+                          and the files on hand; starts the 15 minute clock
+  fill_page(notes)        one form page: Simplify (once per page), the scout, then the page's questions for the applicant
+  answer(answers)         the applicant's answers for that page: code sets what it can, the filler the rest, code checks
+                          the page; returns what is set, wrong or still empty
   ask(session, message)   continue a helper's conversation (a follow-up question or instruction)
   look()                  a screenshot of the page
   submit()                checks the page in code, writes the PENDING record, then the navigator presses Submit
 
-Most pages need one fill_page and, when it reports unsure answers, one rule.
+Most pages need one fill_page and one answer.
 """
 import asyncio
 import json
@@ -32,13 +32,12 @@ from pydantic_ai import BinaryContent, RunContext  # noqa: E402
 
 MAX_NAVIGATE = 30        # navigator calls per listing
 MAX_FILLERS = 3          # filler runs per form page
-STOP_KINDS = ('missing_fact', 'must_not_guess')
 
 
-class Ruling(BaseModel):
-    question: str = Field(description='the question id from the report (for a problem without an id: its label)')
-    action: Literal['accept', 'set', 'skip'] = Field(description='accept: use the proposed value; set: use value; skip: leave it')
-    value: str = ''
+class Answer(BaseModel):
+    id: str = Field(description='the question id from fill_page')
+    action: Literal['set', 'keep', 'skip'] = Field(description='set: change the field to value; keep: it already shows the right value; skip: leave it')
+    value: str = Field(default='', description='for set: the exact value (an option\'s text as listed; several picks one per line; a file\'s path)')
 
 
 def _agents():
@@ -97,7 +96,8 @@ async def choose_resume(ctx: RunContext[tools.Run], on_or_after: str = '', on_or
     """Choose the graduation date for this posting and the resume to upload. on_or_after / on_or_before: the posting's
     graduation limits as "Mon YYYY" (leave empty when it sets none). Picks the date in the owner's range closest to the
     default that meets them, has the tailor fit the resume to the posting (first try only), and names the PDF to upload,
-    which shows that date. NONE means no date fits: the listing is INELIGIBLE. Starts the 15 minute clock."""
+    which shows that date, with the other files on hand. NONE means no date fits: the listing is INELIGIBLE. Starts the
+    15 minute clock."""
     L = listing_of(ctx)
     args = ['pick'] + (['--on-or-after', on_or_after] if on_or_after else []) + (['--on-or-before', on_or_before] if on_or_before else [])
     code, text = tools.script(L, 'resume_variant.py', *args, timeout=180)
@@ -122,6 +122,9 @@ async def choose_resume(ctx: RunContext[tools.Run], on_or_after: str = '', on_or
             return 'choose_resume FAILED: the resume copy for %s is not built (%s); record FAILED "resume copy for %s not built"' % (date, pdf, date)
         lines.append('resume: the plain resume for that date (%s)' % os.path.basename(pdf))
     L.graduation, L.resume_pdf = date, pdf
+    import portfolio
+    lines.append('files on hand (a file question takes the path): resume: %s%s' % (
+        pdf, ''.join('; %s: %s' % kv for kv in portfolio.documents().items())))
     tools.start_clock(L)
     lines.append(clock_line(L))
     return '\n'.join(lines)
@@ -145,21 +148,22 @@ def page_key(page):
     return form.url_key(page.get('url')) + '|' + '|'.join(sorted(q.get('label', '')[:40] for q in page['questions'][:4]))
 
 
-def scout_message(L, page):
+def scout_message(L, page, notes=''):
     qs = [form.compact_question(q) for q in page['questions']]
-    return '\n'.join(['Form page %d: %s (%s)' % (L.pages, page.get('title', ''), page.get('url', '')),
-                      'QUESTIONS FOUND IN THE PAGE CODE (required as the code reads it):',
-                      form.data_block('QUESTIONS', json.dumps(qs, ensure_ascii=False)),
-                      form.data_block('PAGE MESSAGES', ' | '.join(map(str, page.get('errors') or [])) or '(none)'),
-                      'CAPTCHA frames: %s' % (json.dumps(page.get('captcha') or [], ensure_ascii=False) or 'none'),
-                      'The screenshot of the visible part is attached (id %s).' % ('s%d' % len(L.shots))])
+    return '\n'.join(['Form page %d: %s (%s)' % (L.pages, page.get('title', ''), page.get('url', ''))]
+                     + (['Notes from the applicant: %s' % notes] if notes else [])
+                     + ['QUESTIONS FOUND IN THE PAGE CODE (required as the code reads it):',
+                        form.data_block('QUESTIONS', json.dumps(qs, ensure_ascii=False)),
+                        form.data_block('PAGE MESSAGES', ' | '.join(map(str, page.get('errors') or [])) or '(none)'),
+                        'CAPTCHA frames: %s' % (json.dumps(page.get('captcha') or [], ensure_ascii=False) or 'none'),
+                        'The screenshot of the visible part is attached (id %s).' % ('s%d' % len(L.shots))])
 
 
-async def run_scout(L, page):
+async def run_scout(L, page, notes=''):
     """(the scout's view of the page, note): required changes, values only the screenshot shows, questions the code
     missed. Its first message carries a screenshot, registered as the newest shot so it can click_at on it."""
     shot = await asyncio.to_thread(browser_tools.take_shot, L)
-    msg = scout_message(L, page)
+    msg = scout_message(L, page, notes)
     content = list(getattr(shot, 'content', None) or [])
     try:
         return await _helper(L, 'scout', [msg] + content if content else msg, 'scout-%d' % L.pages), ''
@@ -186,44 +190,22 @@ def merge_scout(page, scout):
     return qs
 
 
-def plan_from(questions, out):
-    """(items, problems) from the decider's output, keeping only answers to questions on the list."""
-    by_id = {q['id']: q for q in questions}
-    items, problems = {}, []
-    for a in out.answers:
-        q = by_id.get(a.id)
-        if q is None:
-            problems.append(['decider error', a.label or a.id, 'answered a question that is not on the page (%s)' % a.id])
-            continue
-        items[a.id] = form.Planned(a.id, a.label or q.get('label', ''), q.get('type', ''), a.action, a.value, a.why, a.sure)
-    for p in out.problems:
-        problems.append([p.kind, p.label, p.detail])
-    named = {norm_label(p[1]) for p in problems}
-    for q in questions:
-        if q.get('required') and q['id'] not in items and norm_label(q.get('label')) not in named:
-            problems.append(['decider error', q.get('label', ''), 'no answer given (%s)' % q['id']])
-    return items, problems
-
-
-def norm_label(s):
-    return ' '.join(str(s or '').lower().split())
-
-
-def apply_rulings(L, state):
-    """The applicant's rulings win over any later decision for the same question (by label, on any page)."""
-    for p in state.items.values():
-        r = L.rulings.get(norm_label(p.label))
-        if r:
-            p.action, p.sure = r[0], True
-            if r[1] is not None:
-                p.value, p.why = r[1], 'ruled by the applicant'
-    ruled = {k for k in L.rulings}
-    state.problems = [x for x in state.problems if norm_label(x[1]) not in ruled]
-
-
-def ruling_lines(L):
-    return ['%r: %s' % (k, 'leave empty' if a == 'skip' else json.dumps(v, ensure_ascii=False) if v is not None else 'use the proposed answer')
-            for k, (a, v) in L.rulings.items()]
+def questions_report(L, state, page, lines):
+    """The page's questions for the applicant to answer."""
+    qs = [form.compact_question(q, refs=False) for q in state.questions]
+    out = ['form page %d: %s (%s)' % (state.n, page.get('title', ''), state.url)] + list(lines)
+    out.append(form.data_block('QUESTIONS', json.dumps(qs, ensure_ascii=False)))
+    if page.get('errors'):
+        out.append(form.data_block('PAGE MESSAGES', ' | '.join(map(str, page['errors']))))
+    if state.report.get('captcha'):
+        out.append('CAPTCHA SHOWN: ' + form.clip(json.dumps(state.report['captcha'], ensure_ascii=False), 200))
+    if state.notes or state.last_page:
+        out.append('scout: last page %s; %s' % (state.last_page or 'unknown', form.clip(state.notes, 300)))
+    if state.items:
+        out.append('your earlier answers on this page are kept: %s' % ', '.join(sorted(state.items)))
+    out.append('Answer every required question with `answer` (ids as listed).')
+    out.append(clock_line(L))
+    return '\n'.join(out)
 
 
 def filler_message(L, state, todo):
@@ -233,18 +215,18 @@ def filler_message(L, state, todo):
     return '\n'.join(lines)
 
 
-async def fill(L, state, page=None):
-    """Set the page's sure answers in code, have the filler set the rest, then check the page. Returns notes."""
+async def fill(L, state):
+    """Set the page's answers in code, have the filler set the rest, then check the page. Returns notes."""
     notes = []
-    page = page or await asyncio.to_thread(form.read_page, L)
-    todo = [p for p in state.items.values() if p.action == 'set' and p.sure]
+    page = await asyncio.to_thread(form.read_page, L)
+    todo = [p for p in state.items.values() if p.action == 'set']
     done = await asyncio.to_thread(form.apply, L, todo, page)
     page = await asyncio.to_thread(form.read_page, L)
     rep = form.check_report(state, page)
     left = [(p, 'page shows %s' % json.dumps(shown, ensure_ascii=False) if shown is not None else 'not found on the page')
-            for p, shown in rep['mismatch'] if p.sure]
+            for p, shown in rep['mismatch']]
     left += [(p, 'only the screenshot shows this question: %s' % next((q.get('where', '') for q in state.questions if q['id'] == p.id), ''))
-             for p in rep['unverified'] if p.id.startswith('v') and p.sure]
+             for p in rep['unverified'] if p.id.startswith('v')]
     left = [(p, why + ('; the command said: ' + ' / '.join(done[p.id])[:200] if p.id in done else '')) for p, why in left]
     name = 'filler-%d' % state.n
     if left and not rep['gone'] and L.counts[name] < MAX_FILLERS:
@@ -261,26 +243,17 @@ async def fill(L, state, page=None):
             notes.append(_fail('filler', e))
     page = await asyncio.to_thread(form.read_page, L, True)  # this reading is saved for review
     state.report = form.check_report(state, page)
-    shown = {p.id for p, _ in state.report['mismatch']}
-    L.answered = [a for a in L.answered if a[0] != state.n] + [
-        [state.n, p.label, p.value] for p in state.items.values() if p.action == 'set' and p.sure and p.id not in shown]
     return notes
 
 
 def report(L, state, notes=()):
-    """The page's state for the applicant, in short lines."""
+    """The page's state after answering, in short lines."""
     r = state.report
     items = list(state.items.values())
-    ok = [p for p in items if p.action == 'set' and p.sure and p not in [m[0] for m in r.get('mismatch', [])]]
+    wrong = [m[0] for m in r.get('mismatch', [])]
+    ok = [p for p in items if p.action == 'set' and p not in wrong]
     out = ['form page %d (%s)' % (state.n, state.url),
-           'set %d, kept %d, left empty %d (optional)' % (len(ok), sum(p.action == 'keep' for p in items), sum(p.action == 'skip' for p in items))]
-    unsure = [p for p in items if p.action == 'set' and not p.sure]
-    if unsure:
-        out.append('UNSURE, not set yet (rule on each: accept, set or skip):')
-        out += ['  [%s] %r -> %s (%s)' % (p.id, form.clip(p.label, 60), form.clip(form.quoted(p.value), 120), form.clip(p.why, 80)) for p in unsure]
-    if state.problems:
-        out.append('PROBLEMS:')
-        out += ['  %d. [%s] %r - %s' % (i, k, form.clip(l, 60), form.clip(d, 150)) for i, (k, l, d) in enumerate(state.problems, 1)]
+           'set %d, kept %d, left empty %d' % (len(ok), sum(p.action == 'keep' for p in items), sum(p.action == 'skip' for p in items))]
     if r.get('gone'):
         out.append('THE PAGE CHANGED since it was read (another step, or the navigator moved on): call fill_page again')
     if r.get('mismatch'):
@@ -288,7 +261,7 @@ def report(L, state, notes=()):
         out += ['  [%s] %r: wanted %s, page shows %s' % (p.id, form.clip(p.label, 50), form.clip(form.quoted(p.value), 80),
                                                          repr(form.clip(s, 80)) if s is not None else 'nothing (not on the page)')
                 for p, s in r['mismatch']]
-    for key, label in (('empty', 'REQUIRED, STILL EMPTY'), ('undecided', 'REQUIRED, NOT DECIDED (call fill_page again)')):
+    for key, label in (('empty', 'REQUIRED, STILL EMPTY'), ('undecided', 'REQUIRED, NO ANSWER GIVEN')):
         if r.get(key):
             out.append('%s: %s' % (label, ', '.join('%r [%s]' % (form.clip(q.get('label', ''), 40), q['id']) for q in r[key][:8])))
     unver = [p for p in r.get('unverified', []) if not p.id.startswith('v')]
@@ -299,8 +272,6 @@ def report(L, state, notes=()):
     if r.get('captcha'):
         out.append('CAPTCHA SHOWN: ' + form.clip(json.dumps(r['captcha'], ensure_ascii=False), 200))
     out += ['file slot %r: %s' % (l, ('shows ' + form.clip(s)) if s else 'empty') for l, s in r.get('files', [])]
-    if state.notes or state.last_page:
-        out.append('scout: last page %s; %s' % (state.last_page or 'unknown', form.clip(state.notes, 300)))
     out += list(notes)
     out.append('sessions: ' + ', '.join(k for k, s in L.sessions.items() if s.page == state.n or k == 'navigator'))
     out.append(clock_line(L))
@@ -308,11 +279,10 @@ def report(L, state, notes=()):
 
 
 async def fill_page(ctx: RunContext[tools.Run], notes: str = '', skip_simplify: bool = False) -> str:
-    """Fill the form page that is open: Simplify autofill (once per page), the scout lists the questions, the decider
-    answers the required ones, code sets the sure answers and the filler the rest, and code checks the page. Returns what
-    was set, the UNSURE answers (not set until you rule on them), PROBLEMS, answers the page does not show, required
-    fields still empty, the page's messages and file slots. notes: what the page shows or what went wrong (never what to
-    answer). skip_simplify: on a page reloaded after it stopped responding. Call it again when the page changed."""
+    """Read the form page that is open: Simplify autofill (once per page), then the scout checks the questions against
+    a screenshot. Returns every question (id, label, type, required, the value shown, options) for you to answer with
+    `answer`. notes: what the page shows or what went wrong, for the scout. skip_simplify: on a page reloaded after it
+    stopped responding. Call it again when the page changed."""
     L = listing_of(ctx)
     if not L.resume_pdf:
         return 'refused: call choose_resume first'
@@ -338,83 +308,67 @@ async def _fill_page(L, notes, skip_simplify):
         if 'STUCK' in text:
             lines.append('simplify hung and may have locked the form: have the navigator reload the page, then fill_page with skip_simplify')
         page = await asyncio.to_thread(form.read_page, L)
-    if L.page is None or page_key(page) != L.page.key:
+    same = L.page is not None and page_key(page) == L.page.key
+    if not same:
         L.pages += 1
     await asyncio.to_thread(form.add_dropdown_options, page, L)
     before = form.values(page)
-    scout, note = await run_scout(L, page)
+    scout, note = await run_scout(L, page, notes)
     if note:
         lines.append(note)
     after_page = await asyncio.to_thread(form.read_page, L)
     after = form.values(after_page)
     changed = [k for k in before if k in after and before[k] != after[k]]
     if changed:
-        lines.append('the scout changed %s (they are set again below if needed)' % ', '.join(changed[:6]))
+        lines.append('the scout changed %s (check their values below)' % ', '.join(changed[:6]))
     for q in after_page['questions']:  # keep the option lists read before
         old = next((x for x in page['questions'] if x['id'] == q['id']), None)
         if old and old.get('options') and not q.get('options'):
             q['options'], q['options_note'] = old['options'], old.get('options_note', '')
     questions = merge_scout(after_page, scout)
-    return await decide_and_fill(L, after_page, questions, notes, lines, scout)
-
-
-async def decide_and_fill(L, page, questions, notes='', lines=None, scout=None):
-    lines = list(lines or [])
-    msg = form.decider_message(L, page, questions, notes, ruling_lines(L))
-    try:
-        out = await _helper(L, 'decider', msg, 'decider-%d' % L.pages)
-    except Exception as e:
-        return _fail('fill_page (decider)', e)
-    items, problems = plan_from(questions, out)
-    state = form.PageState(L.pages, page.get('url', ''), page_key(page), questions, items, problems)
+    state = form.PageState(L.pages, after_page.get('url', ''), page_key(after_page), questions)
     if scout is not None:
         state.notes, state.last_page = scout.notes, scout.last_page
-    elif L.page is not None and L.page.key == state.key:
-        state.notes, state.last_page = L.page.notes, L.page.last_page
-    apply_rulings(L, state)
-    forced = form.force_documents(state.items, page, state.problems)
-    if forced:
-        lines.append('set the file for %s by rule' % ', '.join(map(repr, forced)))
+    if same:  # the same page read again: answers still on it are kept
+        ids = {q['id'] for q in questions}
+        state.items = {k: p for k, p in L.page.items.items() if k in ids}
+    state.report = form.check_report(state, after_page)
     L.page = state
-    lines += await fill(L, state, page)
-    return report(L, state, lines)
+    return questions_report(L, state, after_page, lines)
 
 
-async def rule(ctx: RunContext[tools.Run], rulings: list[Ruling]) -> str:
-    """Rule on this page's UNSURE answers and PROBLEMS (ids from the last report): accept the proposed value, set your
-    own value (a fact from the profile, resume or posting; never a guess), or skip. Applied and checked like fill_page."""
+async def answer(ctx: RunContext[tools.Run], answers: list[Answer]) -> str:
+    """Answer the questions of the page fill_page read (ids from its list): code sets each value, the filler sets what
+    code could not, and code checks what the page shows. A later answer to the same id replaces the earlier one. Returns
+    what is set, answers the page does not show, required fields still empty or unanswered, page messages, file slots."""
     L = listing_of(ctx)
     state = L.page
     if state is None:
-        return 'refused: no form page was filled yet'
-    msgs = []
-    for r in rulings:
-        p = state.items.get(r.question)
-        if p is None:  # a problem named by its label, or a question the decider left out
-            q = next((q for q in state.questions if q['id'] == r.question or norm_label(q.get('label')) == norm_label(r.question)), None)
-            if q is None:
-                msgs.append('no question %r on this page' % r.question)
-                continue
-            p = state.items[q['id']] = form.Planned(q['id'], q.get('label', ''), q.get('type', ''), 'skip')
-        if r.action == 'skip':
-            p.action, p.sure = 'skip', True
-        else:
-            p.action, p.sure = 'set', True
-            if r.action == 'set':
-                p.value, p.why = r.value, 'ruled by the applicant'
-        L.rulings[norm_label(p.label)] = (p.action, p.value if p.action == 'set' else None)
-        state.problems = [x for x in state.problems if norm_label(x[1]) != norm_label(p.label)]
+        return 'refused: call fill_page first'
+    if tools.clock_state(L) == 'OVER':
+        return clock_line(L)
+    by_id = {q['id']: q for q in state.questions}
+    notes = []
+    for a in answers:
+        q = by_id.get(a.id)
+        if q is None:
+            notes.append('no question %r on this page (ignored)' % a.id)
+            continue
+        state.items[a.id] = form.Planned(a.id, q.get('label', ''), q.get('type', ''), a.action, a.value)
+    forced = form.force_documents(state.items, state.questions)
+    if forced:
+        notes.append('set the file for %s by rule' % ', '.join(map(repr, forced)))
     try:
-        msgs += await fill(L, state)
+        notes += await fill(L, state)
     except Exception as e:
-        return _fail('rule', e)
-    return report(L, state, msgs)
+        return _fail('answer', e)
+    return report(L, state, notes)
 
 
 async def ask(ctx: RunContext[tools.Run], session: str, message: str) -> str:
-    """Continue a helper's conversation (a session name from the last report: scout-N, decider-N, filler-N, tailor)
-    with a follow-up question or instruction; at most 3 per session. A decider's new answers replace its earlier ones
-    and are applied; a filler's follow-up is checked again. Use navigate for the navigator."""
+    """Continue a helper's conversation (a session name from the last report: scout-N, filler-N, tailor) with a
+    follow-up question or instruction; at most 3 per session. A filler's follow-up is checked again. Use navigate for the
+    navigator."""
     L = listing_of(ctx)
     s = L.sessions.get(session)
     if s is None:
@@ -432,16 +386,6 @@ async def ask(ctx: RunContext[tools.Run], session: str, message: str) -> str:
         o = await agents.run_helper(L, s.role, message, session, brief)
     except Exception as e:
         return _fail('ask', e)
-    if s.role == 'decider' and state is not None and s.page == state.n:
-        items, problems = plan_from(state.questions, o)
-        state.items.update(items)
-        state.problems = problems
-        apply_rulings(L, state)
-        try:
-            notes = await fill(L, state)
-        except Exception as e:
-            return _fail('ask', e)
-        return report(L, state, notes)
     if s.role == 'filler' and state is not None:
         state.report = form.check_report(state, await asyncio.to_thread(form.read_page, L, True))
         return json.dumps(o.model_dump(), ensure_ascii=False) + '\n' + report(L, state)
@@ -449,7 +393,7 @@ async def ask(ctx: RunContext[tools.Run], session: str, message: str) -> str:
 
 
 def open_items(L):
-    """What stops a Submit: answers not shown, required fields empty or undecided, unsure answers not ruled on, problems."""
+    """What stops a Submit: answers not shown, required fields empty or unanswered, a page that changed."""
     state = L.page
     if state is None:
         return ['no form page was filled']
@@ -459,8 +403,6 @@ def open_items(L):
         out.append('the page changed since it was filled: call fill_page')
     out += ['not shown: %r' % p.label for p, _ in r.get('mismatch', [])]
     out += ['required and empty: %r' % q.get('label', '') for q in r.get('empty', []) + r.get('undecided', [])]
-    out += ['unsure, not ruled on: %r' % p.label for p in state.items.values() if p.action == 'set' and not p.sure]
-    out += ['%s: %r' % (k, l) for k, l, d in state.problems if k in STOP_KINDS]
     return out
 
 
@@ -498,4 +440,4 @@ def applicant_look(ctx: RunContext[tools.Run]):
 
 applicant_look.__name__ = 'look'
 
-TOOLSETS = {'applicant': [navigate, read_posting, choose_resume, fill_page, rule, ask, applicant_look, submit]}
+TOOLSETS = {'applicant': [navigate, read_posting, choose_resume, fill_page, answer, ask, applicant_look, submit]}

@@ -83,8 +83,6 @@ class Listing:
     tailor: str = ''                 # what the tailor did
     page: object = None              # form.PageState of the form page being filled
     pages: int = 0                   # form pages seen
-    answered: list = dataclasses.field(default_factory=list)   # [page, label, value] set so far
-    rulings: dict = dataclasses.field(default_factory=dict)    # question label (normalized) -> (action, value) the applicant ruled
     sessions: dict = dataclasses.field(default_factory=dict)   # session name -> Session
     submit_ok: bool = False          # the applicant approved Submit (the navigator may press it)
     pending: bool = False            # the PENDING record is written

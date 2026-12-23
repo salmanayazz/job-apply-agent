@@ -31,8 +31,8 @@ for r in agents.ROLES:
 names = {r: [t.__name__ for t in agents.tools_for(r)] for r in agents.ROLES}
 check('no role has a shell, a file reader or the old desktop tools',
       not any(n in ('shell', 'view_image', 'screen_shot', 'screen_click', 'decide_answers') for v in names.values() for n in v), names)
-check('the decider has no tools; the applicant never touches the page directly', names['decider'] == []
-      and not set(names['applicant']) & {'click', 'click_at', 'type_text', 'goto', 'set_answer'}, names['applicant'])
+check('the applicant answers through its answer tool and never touches the page directly', 'answer' in names['applicant']
+      and 'rule' not in names['applicant'] and not set(names['applicant']) & {'click', 'click_at', 'type_text', 'goto', 'set_answer'}, names['applicant'])
 check('only the navigator opens pages or types secrets', all(('goto' in v) == (r == 'navigator') and ('type_secret' in v) == (r == 'navigator') for r, v in names.items()))
 check('only the filler sets answers', all(('set_answer' in v) == (r == 'filler') for r, v in names.items()))
 check('the screener and the tailor have only their typed resume tools', names['screener'] == ['graduation_date'] and 'edit_copy' in names['tailor']
@@ -82,6 +82,14 @@ def boom(messages, info):
 
 r = agents.run_role('screener', task, model=FunctionModel(boom))
 check('a model error is reported, not raised', not r.ok and 'endpoint down' in r.error, r)
+def raises(fn):
+    try:
+        fn()
+    except Exception:
+        return True
+    return False
+
+
 def helper_output(role, args):
     """The typed output of a helper role."""
     try:
@@ -90,10 +98,15 @@ def helper_output(role, args):
         return e
 
 
-o = helper_output('decider', {'answers': [{'id': 'e1', 'action': 'set', 'value': 'x', 'sure': False}], 'problems': [{'label': 'Hours', 'kind': 'missing_fact'}]})
-check('decider typed output, with sure', getattr(o, 'answers', [None])[0].id == 'e1' and o.answers[0].sure is False and o.problems[0].kind == 'missing_fact', o)
-check('an answer is sure unless it says otherwise', helper_output('decider', {'answers': [{'id': 'e1', 'action': 'keep'}]}).answers[0].sure is True)
-check('an answer action must be set, keep or skip', isinstance(helper_output('decider', {'answers': [{'id': 'e1', 'action': 'guess'}]}), Exception))
+import applicant  # noqa: E402
+check('an answer action must be set, keep or skip', applicant.Answer(id='e1', action='keep').value == ''
+      and raises(lambda: applicant.Answer(id='e1', action='guess')))
+check('the decider is gone', 'decider' not in agents.ROLES and 'decider' not in agents.OUTPUTS)
+check('the applicant gets the answering rules; no other role does', 'ANSWERING A FORM PAGE' in agents.prompt_text('applicant')
+      and not any('ANSWERING A FORM PAGE' in agents.prompt_text(r) for r in agents.ROLES if r != 'applicant'))
+_t = agents.applicant_task(row)
+check('the applicant task carries the listing, then the profile and resume', _t.startswith('Company: Acme') and 'APPLICANT PROFILE:' in _t
+      and 'RESUME (plain text):' in _t, _t[:300])
 o = helper_output('navigator', {'state': 'signin_rejected', 'url': 'https://x', 'notes': 'Invalid password'})
 check('navigator typed output', getattr(o, 'state', '') == 'signin_rejected', o)
 check('a navigator state outside the list is an error', isinstance(helper_output('navigator', {'state': 'maybe'}), Exception))
@@ -101,16 +114,16 @@ o = helper_output('scout', {'required': [{'id': 'e1', 'required': 'yes'}], 'new_
 check('scout typed output', getattr(o, 'required', [None])[0].id == 'e1' and o.new_questions[0].required == 'unknown' and o.last_page == 'unknown', o)
 o = helper_output('filler', {'status': 'stopped', 'reason': 'signed out', 'skipped': [{'id': 'e2', 'why': 'no option'}]})
 check('filler typed output', getattr(o, 'status', '') == 'stopped' and o.skipped[0].id == 'e2', o)
-check('every role has limits; the decider has no tool calls', set(agents.LIMITS) == set(agents.ROLES) and agents.LIMITS['decider'][2] is None
+check('every role has limits', set(agents.LIMITS) == set(agents.ROLES)
       and all(agents.LIMITS[h][1] < agents.LIMITS['applicant'][1] for h in agents.HELPERS))
 check('the applicant keeps the Settings context budget; a role without tools gets no history processor',
-      agents.context_tokens('applicant') == agents.llm_settings.pipeline()['context_tokens'] and agents.history_kwargs('decider') == {}
+      agents.context_tokens('applicant') == agents.llm_settings.pipeline()['context_tokens'] and agents.history_kwargs('no-such-role') == {}
       and 'capabilities' in agents.history_kwargs('applicant'))
 _tl = agents.tools_for('applicant')
 _o = agents.overhead_tokens('applicant', _tl)
 check('the overhead counts the prompt, the tool definitions and the output schema', _o > agents.history.text_tokens(agents.prompt_text('applicant')) + 500
       and agents.overhead_tokens('applicant', []) < _o, _o)
-check('the applicant keeps its newest page report in full', agents.KEEP_LATEST == {'applicant': ('fill_page', 'rule')})
+check('the applicant keeps its newest page report in full', agents.KEEP_LATEST == {'applicant': ('fill_page', 'answer')})
 check('the applicant\'s wall clock covers the tailor and the 15 minute clock', agents.LIMITS['applicant'][1] > agents.LIMITS['tailor'][1] + 15 * 60)
 print('SUMMARY %d/%d' % (sum(res), len(res)))
 sys.exit(0 if all(res) else 1)

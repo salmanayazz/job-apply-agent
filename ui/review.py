@@ -54,7 +54,7 @@ def main():
     p = sub.add_parser('set-provider', help='change the provider all roles share')
     p.add_argument('--provider'); p.add_argument('--base-url')
     p.add_argument('--api-key-stdin', action='store_true', help='read the API key from stdin')
-    p = sub.add_parser('set-role', help='change the model or effort of a role (screener, tailor, applicant, navigator, scout, decider, filler)'); p.add_argument('role')
+    p = sub.add_parser('set-role', help='change the model or effort of a role (screener, tailor, applicant, navigator, scout, filler)'); p.add_argument('role')
     p.add_argument('--model'); p.add_argument('--effort')
     p = sub.add_parser('set-pipeline', help='change pipeline settings')
     p.add_argument('--preferences'); p.add_argument('--digest-hour', type=int, help='local hour (0-23)')

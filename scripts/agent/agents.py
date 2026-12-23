@@ -3,12 +3,11 @@
 prompts/common.md), its typed tools, a typed output and its limits.
 
   screener   decides queue or reject for one listing (graduation, degree, preferences)
-  applicant  the parent for one listing: eligibility, rulings on unsure answers and problems, approves Submit, final
-             status. It never touches the page; its tools run the helpers below and check their work in code
+  applicant  the parent for one listing: eligibility, every form answer, approves Submit, final status. It never
+             touches the page; its tools run the helpers below and check their work in code
   navigator  opens the listing, finds the apply route, saves the posting, signs in, presses Next, and Submit once approved
   tailor     tailors the resume copy for this listing (runs inside choose_resume, before the 15 minute clock)
   scout      lists what the form page asks and which questions are required
-  decider    decides the answers from the profile, resume and posting (no browser)
   filler     sets the answers code could not set by itself, only the ones in its brief
 
 run_role() runs a top-level role (screener, applicant) and never raises: it returns a Result. run_helper() runs a helper
@@ -33,12 +32,13 @@ from pydantic import BaseModel, Field  # noqa: E402
 
 PROMPTS = os.path.join(config.REPO, 'prompts')
 COMMON = 'common.md'
-ROLES = ('screener', 'applicant', 'navigator', 'tailor', 'scout', 'decider', 'filler')
-HELPERS = ('navigator', 'tailor', 'scout', 'decider', 'filler')
+EXTRA_PROMPTS = {'applicant': ('answer_rules.md',)}  # appended after the role's own prompt
+ROLES = ('screener', 'applicant', 'navigator', 'tailor', 'scout', 'filler')
+HELPERS = ('navigator', 'tailor', 'scout', 'filler')
 # Per run: model requests, wall-clock seconds, tool calls (None: no tools). The applicant's run also covers the tailor
 # (before the clock) and the 15 minute clock; a helper also never runs past the listing's time left.
 LIMITS = {'screener': (15, 300, 10), 'applicant': (120, 3300, 150), 'navigator': (60, 420, 80), 'tailor': (80, 1200, 120),
-          'scout': (12, 150, 15), 'decider': (6, 180, None), 'filler': (30, 300, 50)}
+          'scout': (12, 150, 15), 'filler': (30, 300, 50)}
 MAX_HELPER_REQUESTS = 500   # all helpers of one listing together
 MAX_ASKS = 3                # follow-ups per session
 
@@ -107,27 +107,6 @@ class ScoutOut(BaseModel):
     notes: str = Field(default='', description='overlays, repeatable sections, messages, anything odd, briefly')
 
 
-class Answer(BaseModel):
-    id: str = Field(description='the question id from the input')
-    label: str = ''
-    action: Literal['set', 'keep', 'skip'] = Field(description='set: change the field to value; keep: it already shows the right value; skip: leave it')
-    value: str = Field(default='', description='for set: the exact value; for several picks, one pick per line')
-    why: str = Field(default='', description='the source of the value, in a few words')
-    sure: bool = Field(default=True, description='false when the answer is inferred or is a kind the applicant rules on')
-
-
-class Problem(BaseModel):
-    id: str = ''
-    label: str = Field(description='the field label as shown')
-    kind: Literal['missing_fact', 'must_not_guess', 'other']
-    detail: str = ''
-
-
-class DeciderOut(BaseModel):
-    answers: list[Answer]
-    problems: list[Problem] = []
-
-
 class Skipped(BaseModel):
     id: str
     why: str
@@ -142,7 +121,7 @@ class FillerOut(BaseModel):
 
 
 OUTPUTS = {'screener': ScreenerOut, 'applicant': ApplicantOut, 'navigator': NavigatorOut, 'tailor': TailorOut,
-           'scout': ScoutOut, 'decider': DeciderOut, 'filler': FillerOut}
+           'scout': ScoutOut, 'filler': FillerOut}
 
 
 @dataclasses.dataclass
@@ -167,7 +146,7 @@ class OutOfBudget(Exception):
 
 def prompt_text(role):
     parts = []
-    for name in (COMMON, '%s_prompt.md' % role):
+    for name in (COMMON, '%s_prompt.md' % role) + EXTRA_PROMPTS.get(role, ()):
         with open(os.path.join(PROMPTS, name), encoding='utf-8') as f:
             parts.append(f.read().strip())
     return '\n\n'.join(parts) + '\n'
@@ -180,7 +159,7 @@ def tools_for(role):
     return list({**browser_tools.TOOLSETS, **resume_tools.TOOLSETS, **applicant.TOOLSETS}.get(role, []))
 
 
-KEEP_LATEST = {'applicant': ('fill_page', 'rule')}  # tools whose newest result the history keeps in full
+KEEP_LATEST = {'applicant': ('fill_page', 'answer')}  # tools whose newest result the history keeps in full
 
 
 def context_tokens(role):
@@ -226,6 +205,14 @@ def listing_task(row, extra=''):
     lines = ['Company: %s' % row.get('company', ''), 'Role: %s' % row.get('title', ''), 'Location: %s' % row.get('location', ''),
              'Country: %s' % row.get('country', ''), 'Listing URL: %s' % row.get('url', ''), 'Source: %s' % row.get('source', '')]
     return '\n'.join(lines) + (('\n\n' + extra) if extra else '')
+
+
+def applicant_task(row, extra=''):
+    """The applicant's task: the listing, then the profile and resume it answers from (the first message, which the
+    history never cuts)."""
+    import form
+    return '\n\n'.join([listing_task(row, extra), 'APPLICANT PROFILE:\n' + (form.profile_text() or '(missing)'),
+                        'RESUME (plain text):\n' + (form.resume_text() or '(missing)')])
 
 
 def model_label(role, model, variant=''):

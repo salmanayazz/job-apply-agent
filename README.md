@@ -14,12 +14,13 @@ A service on the VM (the pipeline, step 7) that never stops:
 4. **Applies**: agents drive a browser on a VNC desktop, run Simplify autofill, fix every field, and submit once every required answer is checked.
 5. **Records** the outcome, answers and page snapshots, and posts a daily digest to Discord. When it needs a fact it does not have, it asks you.
 
-Each role uses the LLM you choose, from any provider. The **applicant** is a thin lead (worth your best model) that never
-touches the page itself: it picks and tailors the resume (the **tailor**), and hands each step to a cheaper helper.
-The **navigator** opens the listing, signs in, reads email codes and moves between pages. On each form page the
-**scout** lists the questions and marks each required or optional, the **decider** answers the required ones from your
-profile, resume and the posting (marking each sure or unsure), and the **filler** sets them; plain code then checks
-that the page shows what was decided, and Submit stays locked until it does. No agent has a shell or file access: each
+Each role uses the LLM you choose, from any provider. The **applicant** is the lead (worth your best model): it judges
+eligibility, picks and tailors the resume (the **tailor**), and answers every form question from your profile, resume
+and the posting, but never touches the page itself; cheaper helpers do the browser work. The **navigator** opens the
+listing, signs in, reads email codes and moves between pages. On each form page the **scout** checks the questions
+against a screenshot and marks each required or optional, code sets the applicant's answers, and the **filler** sets
+the ones code could not; plain code then checks that the page shows what was decided, and Submit stays locked until it
+does. No agent has a shell or file access: each
 gets only typed tools (browser actions, resume edits), every URL and value goes through checks, secrets are removed
 from what they read, and every role has its own time, request and tool-call limits. A review UI (port 8765) shows every
 attempt, the queue and your open questions, sets the models and limits, and lets you re-queue a job or mark ones you
@@ -142,7 +143,7 @@ systemctl --user daemon-reload && systemctl --user enable --now job-apps-pipelin
 
 Then, in the review UI (step 8), open **Settings**: choose the one provider all roles share
 (Anthropic, OpenAI, Gemini, or any OpenAI-compatible endpoint such as vLLM or Ollama through its base URL) and its API key,
-save, then pick the model and effort of each role (screener, tailor, applicant, and its helpers navigator, scout, decider and filler; a helper left unset follows the applicant) from the dropdowns (filled from the endpoint's model list), and press **Test** on the provider card (it lists the models, then runs one tool call and one image per model: the applicant, scout and filler need both). Write your
+save, then pick the model and effort of each role (screener, tailor, applicant, and its helpers navigator, scout and filler; a helper left unset follows the applicant) from the dropdowns (filled from the endpoint's model list), and press **Test** on the provider card (it lists the models, then runs one tool call and one image per model: the applicant, scout and filler need both). Write your
 preferences (what the screener should avoid), your timezone and the digest hour (local time). The pipeline starts working at once;
 **Pause** stops screening and applying (sources keep being read).
 

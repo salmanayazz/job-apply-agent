@@ -12,10 +12,10 @@
   llm_settings.py json                   everything as JSON (what the review UI shows)
 
 One provider (and one API key) serves every role. Roles: screener (decides whether a listing is worth applying to),
-tailor (tailors the resume), applicant (the parent: eligibility, rulings, approves Submit) and its helpers navigator
-(moves through the site), scout (lists a page's questions), decider (decides the answers) and filler (sets the answers
-code could not); each has its own model and effort. An empty helper field means "same as the applicant" and follows it
-when the applicant changes (a saved `answerer` role is read as the decider). The applicant also has a retry model and
+tailor (tailors the resume), applicant (the parent: eligibility, every form answer, approves Submit) and its helpers
+navigator (moves through the site), scout (lists a page's questions) and filler (sets the answers code could not); each
+has its own model and effort. An empty helper field means "same as the applicant" and follows it when the applicant
+changes; a saved role that no longer exists (decider, answerer) is ignored. The applicant also has a retry model and
 effort (its helpers use them too): a listing that failed for a reason a stronger model could fix is tried once more with
 them (an empty retry model turns retries off; `all` retries every FAILED, not only model-caused ones). Kept in
 data/llm_settings.json (written atomically). The key lives in the secrets folder, in llm_keys.env, as LLM_API_KEY=... (mode
@@ -36,9 +36,8 @@ DATA = os.environ.get('JOB_APPS_DATA_DIR') or config.DATA_DIR
 PATH = os.path.join(DATA, 'llm_settings.json')
 KEYS_FILE = os.path.join(config.SECRETS_DIR, 'llm_keys.env')
 
-HELPER_ROLES = ('navigator', 'scout', 'decider', 'filler')  # the applicant's helpers: an empty field follows the applicant
+HELPER_ROLES = ('navigator', 'scout', 'filler')  # the applicant's helpers: an empty field follows the applicant
 ROLES = ('screener', 'tailor', 'applicant') + HELPER_ROLES
-OLD_NAMES = {'decider': 'answerer'}  # a role's name in older settings files
 RETRY_ROLES = ('applicant',) + HELPER_ROLES
 PROVIDERS = ('anthropic', 'openai', 'gemini', 'openai-compatible')
 EFFORTS = ('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
@@ -104,9 +103,8 @@ def role(name, variant=''):
 
 
 def saved_role(name):
-    """A role's saved fields (under its older name when the file predates it)."""
-    roles = _saved().get('roles') or {}
-    return dict(roles.get(name) or roles.get(OLD_NAMES.get(name, '')) or {})
+    """A role's saved fields."""
+    return dict((_saved().get('roles') or {}).get(name) or {})
 
 
 def pipeline():
@@ -187,11 +185,6 @@ def set_provider(**fields):
 def set_role(name, **fields):
     """Change a role's model or effort. A helper's empty value makes it follow the applicant again."""
     role(name)
-    d = _saved()
-    old = OLD_NAMES.get(name)
-    if old and old in (d.get('roles') or {}):  # move the role's fields from its older name first (its own win)
-        d['roles'][name] = dict(d['roles'].pop(old), **(d['roles'].get(name) or {}))
-        _write(d)
     if name in HELPER_ROLES:
         follow = [k for k, v in fields.items() if k in ROLE_FIELDS and not str(v).strip()]
         _unset(name, follow)

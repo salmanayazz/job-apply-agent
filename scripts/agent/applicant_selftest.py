@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Self-test for applicant.py: one listing end to end with every agent played by a FunctionModel and the page by a fake
-(selftest_page.FakePage): choose_resume (tailor, date, PDF, clock), fill_page (Simplify once, scout with a screenshot,
-decider, code sets the sure answers, filler for the rest, check), rule, ask, the submit gate and PENDING record, navigate
-sessions, and a retry. No browser, no network."""
+(selftest_page.FakePage): choose_resume (tailor, date, PDF, files, clock), fill_page (Simplify once, scout with a
+screenshot, the question list), answer (code sets the answers, filler for the rest, check), ask, the submit gate and
+PENDING record, navigate sessions, and a retry. No browser, no network."""
 import json
 import os
 import sys
@@ -98,16 +98,14 @@ ANSWERS = [
     {'id': 'e2', 'label': 'Country', 'action': 'set', 'value': 'Canada', 'why': 'listing'},
     {'id': 'e3', 'label': 'Resume', 'action': 'set', 'value': '/pf/resume_may2028.pdf', 'why': 'rule'},
     {'id': 'e4', 'label': 'Nickname', 'action': 'skip'},
-    {'id': 'g:e10', 'label': 'Authorized to work in Canada', 'action': 'set', 'value': 'Yes', 'why': 'listing', 'sure': False},
+    {'id': 'g:e10', 'label': 'Authorized to work in Canada', 'action': 'set', 'value': 'Yes', 'why': 'listing'},
     {'id': 'e5', 'label': 'Province', 'action': 'set', 'value': 'British Columbia', 'why': 'profile'},
     {'id': 'e6', 'label': 'City', 'action': 'set', 'value': 'Vancouver', 'why': 'profile'},
     {'id': 'g:e20', 'label': 'Open to relocation', 'action': 'skip'},
     {'id': 'v1', 'label': 'Rate your Python', 'action': 'set', 'value': '4', 'why': 'rule'},
+    {'id': 'e99', 'action': 'set', 'value': 'x'},
 ]
-
-
-def decider(messages, info):
-    return output(info, answers=ANSWERS, problems=[])
+ANSWERS = [{k: a[k] for k in ('id', 'action', 'value') if k in a} for a in ANSWERS]  # the answer tool's fields
 
 
 page = FakePage()
@@ -123,8 +121,7 @@ def filler(messages, info):
 
 
 HELPERS = {'navigator': FunctionModel(recorder('navigator', nav)), 'tailor': FunctionModel(recorder('tailor', tailor)),
-           'scout': FunctionModel(recorder('scout', scout)), 'decider': FunctionModel(recorder('decider', decider)),
-           'filler': FunctionModel(recorder('filler', filler))}
+           'scout': FunctionModel(recorder('scout', scout)), 'filler': FunctionModel(recorder('filler', filler))}
 
 
 def run(steps, page=page, helpers=HELPERS, variant='', final=None):
@@ -138,7 +135,7 @@ def run(steps, page=page, helpers=HELPERS, variant='', final=None):
             tool, args = steps[len(rets)]
             return ModelResponse(parts=[ToolCallPart(tool, args)])
         return output(info, **(final or {'status': 'APPLIED', 'reason': 'confirmation seen'}))
-    r = agents.run_role('applicant', agents.listing_task(ROW), model=FunctionModel(parent), variant=variant, helpers=helpers,
+    r = agents.run_role('applicant', agents.applicant_task(ROW), model=FunctionModel(parent), variant=variant, helpers=helpers,
                         browser=page.browser, runner=runner, row=ROW, run_log=tmp + '/run.jsonl')
     return r, got
 
@@ -148,9 +145,9 @@ steps = [('navigate', {'goal': 'open the listing and reach the apply page'}),
          ('choose_resume', {}),
          ('fill_page', {}),
          ('submit', {}),
-         ('rule', {'rulings': [{'question': 'g:e10', 'action': 'accept'}, {'question': 'v1', 'action': 'skip'}]}),
+         ('answer', {'answers': ANSWERS}),
          ('fill_page', {'notes': 'second look'}),
-         ('ask', {'session': 'decider-1', 'message': 'why Vancouver?'}),
+         ('ask', {'session': 'filler-1', 'message': 'what does Phone show now?'}),
          ('submit', {}),
          ('navigate', {'goal': 'try Submit again'})]
 r, got = run(steps)
@@ -158,42 +155,53 @@ check('the run finishes with the applicant\'s output', r.ok and r.output.status 
 check('the navigator gets the listing on its first goal and keeps its conversation', 'Listing URL: https://jobs.test/j/1' in str(prompts_of(seen['navigator'][0])[0])
       and len(seen['navigator']) >= 3 and 'Listing URL' not in str(prompts_of(seen['navigator'][-1])[-1]), [prompts_of(m)[-1] for m in seen['navigator']])
 check('fill_page refuses before the resume is chosen', got[1].startswith('refused: call choose_resume first'), got[1])
-check('choose_resume names the date, runs the tailor once, falls back to the plain PDF and starts the clock',
+check('choose_resume names the date, runs the tailor once, falls back to the plain PDF, lists the files and starts the clock',
       'graduation date: May 2028' in got[2] and 'tailor: TAILORED' in got[2] and 'plain resume for that date (resume_may2028.pdf)' in got[2]
-      and 'of 15 minutes used' in got[2] and len(seen['tailor']) == 1, got[2])
-rep = got[3]
+      and 'files on hand' in got[2] and 'resume: /pf/resume_may2028.pdf' in got[2] and 'of 15 minutes used' in got[2] and len(seen['tailor']) == 1, got[2])
+qrep = got[3]
 check('Simplify runs once per page, before anything is set', [c[0] for c in page.commands].count('simplify_autofill') == 1, page.simplify)
 sc = prompts_of(seen['scout'][0])[0]
 check('the scout gets the questions as marked data and a screenshot', isinstance(sc, list) and '<<QUESTIONS>>' in sc[0] and hasattr(sc[1], 'media_type'), type(sc))
-dmsg = str(prompts_of(seen['decider'][0])[0])
-check('the decider gets the scout\'s required change and the new question', '"id": "e6", "label": "City", "type": "combobox", "required": true' in dmsg
-      and '"id": "v1"' in dmsg and 'star rating' in dmsg, dmsg[dmsg.find('<<QUESTIONS>>'):][:600])
-check('an unsure answer is not set (only after the ruling) and is listed for a ruling', 'UNSURE' in rep and '[g:e10]' in rep and 'NOT SHOWN' not in rep
-      and page.acts('check').count(['check', '--ref', 'e10']) == 1, (rep, page.acts('check')))
-check('code set the sure answers', page.find('e2')['value'] == 'Canada' and page.find('e5')['value'] == 'British Columbia' and page.find('e3')['value'] == 'resume_may2028.pdf')
+qblock = qrep[qrep.find('<<QUESTIONS>>'):qrep.find('<<END QUESTIONS>>')]
+check('fill_page gives the applicant the questions with the scout\'s required change and the new question, without option refs',
+      '"id": "e6", "label": "City", "type": "combobox", "required": true' in qblock and '"id": "v1"' in qblock and 'star rating' in qblock
+      and '"ref"' not in qblock and 'last page yes' in qrep and 'Answer every required question' in qrep, qrep[:900])
+check('fill_page sets nothing: submit is refused while the required questions have no answer', got[4].startswith('refused: not ready to submit')
+      and "required and empty: 'Country'" in got[4] and "'Province'" in got[4], got[4])
+rep = got[5]
+check('answer: code set the answers it could', page.find('e2')['value'] == 'Canada' and page.find('e5')['value'] == 'British Columbia'
+      and page.find('e3')['value'] == 'resume_may2028.pdf' and page.find('e10')['options'][0]['selected'] is True, rep)
+check('an answer to a question not on the page is ignored and said so', "no question 'e99' on this page" in rep, rep)
 fmsg = str(prompts_of(seen['filler'][0])[0])
 check('the filler gets only what code could not set: the stuck field and the screenshot-only question',
       'e1 | Phone' in fmsg and 'v1 | Rate your Python' in fmsg and 'e2 |' not in fmsg and 'e5 |' not in fmsg, fmsg)
-frets = returns_of(seen['filler'][-1])
+frets = returns_of(seen['filler'][1])  # its second model call sees its first tool results
 check('the filler\'s brief limits it: the stuck field is set, another value is refused', 'type ok' in frets[0] and frets[1].startswith('refused'), frets)
-check('the report shows the filler\'s skip, the file slot, the scout\'s guess and the sessions', 'filler skipped v1' in rep and "file slot 'Resume': shows resume_may2028.pdf" in rep
-      and 'last page yes' in rep and 'scout-1' in rep and 'decider-1' in rep and 'filler-1' in rep, rep)
-check('submit is refused while an unsure answer is open', got[4].startswith('refused: not ready to submit') and 'unsure' in got[4], got[4])
-check('rule applies the accepted answer and the skip', 'UNSURE' not in got[5] and page.find('e10')['options'][0]['selected'] is True, got[5])
-check('fill_page on the same page does not run Simplify again', page.simplify == 1, page.simplify)
-check('ask continues the decider\'s session (its earlier messages come along)', len(seen['decider']) == 3 and 'why Vancouver?' in str(prompts_of(seen['decider'][-1])[-1])
-      and len(seen['decider'][-1]) > len(seen['decider'][0]), len(seen['decider'][-1]))
+check('the report shows the filler\'s skip, the file slot and the sessions', 'filler skipped v1' in rep and "file slot 'Resume': shows resume_may2028.pdf" in rep
+      and 'NOT SHOWN' not in rep and 'scout-1' in rep and 'filler-1' in rep, rep)
+check('fill_page on the same page does not run Simplify again and keeps the answers', page.simplify == 1 and 'earlier answers on this page are kept' in got[6], got[6])
+check('ask continues the filler\'s session (its earlier messages come along)', len(seen['filler']) == 3 and 'what does Phone show now?' in str(prompts_of(seen['filler'][-1])[-1])
+      and len(seen['filler'][-1]) > len(seen['filler'][0]), len(seen['filler'][-1]))
 check('submit writes the PENDING record, then the navigator may press Submit',
       ['record.py', 'write', 'PENDING', '--url-key', 'https://jobs.test/j/1', '--role-key', 'acme|swe intern|toronto on', '--reason', 'submitting'] in runs
       and '"state": "submitted"' in got[8] and 'e91' in page.clicked, (got[8], page.clicked))
 check('after the submit the approval is withdrawn again: the next Submit click is refused', 'REFUSED' in got[9] and page.clicked.count('e91') == 1, got[9])
 check('the helpers\' requests count in the run', r.requests > len(steps), r.requests)
 events = open(agent_log.log_path(*r.log.split('/')), encoding='utf-8').read()
-check('one run log holds every helper, tagged', all('[%s]' % x in events for x in ('navigator', 'tailor', 'scout', 'decider', 'filler')), events[:200])
+check('one run log holds every helper, tagged', all('[%s]' % x in events for x in ('navigator', 'tailor', 'scout', 'filler')), events[:200])
+
+# a required question the applicant skips keeps Submit locked
+skip = [dict(a, action='skip', value='') if a['id'] == 'e5' else a for a in ANSWERS]
+r, got = run([('choose_resume', {}), ('fill_page', {}), ('answer', {'answers': skip}), ('submit', {})], page=FakePage(),
+             final={'status': 'BLOCKED', 'reason': 'province'})
+check('a skipped required question is reported and blocks submit', "REQUIRED, STILL EMPTY: 'Province'" in got[2]
+      and got[3].startswith('refused') and "'Province'" in got[3], (got[2], got[3]))
+check('answer before fill_page is refused', run([('choose_resume', {}), ('answer', {'answers': ANSWERS})], page=FakePage())[1][1].startswith('refused: call fill_page first'))
 
 # no date fits the posting
+tailored = len(seen['tailor'])
 r, got = run([('choose_resume', {'on_or_before': 'Jan 2020'})], page=FakePage(), final={'status': 'INELIGIBLE', 'reason': 'graduation'})
-check('no graduation date fits: the applicant is told it is INELIGIBLE, and no tailor runs', 'INELIGIBLE' in got[0] and len(seen['tailor']) == 1, got[0])
+check('no graduation date fits: the applicant is told it is INELIGIBLE, and no tailor runs', 'INELIGIBLE' in got[0] and len(seen['tailor']) == tailored, got[0])
 
 # a retry skips the tailor and uses the retry model for the helpers too
 used = []
@@ -210,12 +218,16 @@ def boom(messages, info):
     raise RuntimeError('endpoint down')
 
 
-r, got = run([('choose_resume', {}), ('fill_page', {})], page=FakePage(), helpers=dict(HELPERS, decider=FunctionModel(boom), scout=FunctionModel(boom)))
-check('a failing scout is noted and the code\'s questions are used; a failing decider is reported', r.ok and 'fill_page (decider) FAILED: RuntimeError: endpoint down' in got[1], got[1])
+stuck = FakePage()
+stuck.broken.add('e1')  # so the filler is needed
+r, got = run([('choose_resume', {}), ('fill_page', {}), ('answer', {'answers': ANSWERS})], page=stuck,
+             helpers=dict(HELPERS, scout=FunctionModel(boom), filler=FunctionModel(boom)))
+check('a failing scout is noted and the code\'s questions are used; a failing filler is reported', r.ok and 'scout FAILED: RuntimeError: endpoint down' in got[1]
+      and '"id": "e2"' in got[1] and 'filler FAILED: RuntimeError: endpoint down' in got[2], (got[1][:300], got[2]))
 L = agents.tools.Listing(deadline=1)
 import asyncio  # noqa: E402
 try:
-    asyncio.run(agents.run_helper(L, 'decider', 'x'))
+    asyncio.run(agents.run_helper(L, 'scout', 'x'))
     check('a helper with no time left is not run', False)
 except agents.OutOfBudget as e:
     check('a helper with no time left is not run', 'out of time' in str(e))
