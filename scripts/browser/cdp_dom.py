@@ -9,6 +9,8 @@ Usage:
                         options) and CLICKABLE ELEMENTS (action controls only; the other links are counted in one line)
   cdp_dom.py --refs --all   also list every other visible link/clickable (default: only buttons, button-like elements
                         and anything in a form, dialog or main area)
+  cdp_dom.py --refs --full  --all, plus OTHER INTERACTIVE ELEMENTS: visible elements the page makes clickable that the
+                        lists above miss (custom widgets); use when a field or option is missing from the normal read
   cdp_dom.py --text [--text-limit N]   also print the page text (eligibility wording, confirmation or error messages),
                         every frame's text included, up to N characters per frame (default 8000)
   cdp_dom.py --tabs     list all open tabs (title and url)
@@ -140,13 +142,14 @@ def ref_in(k, ref):
     return ref if not k or not ref else 'f%d:%s' % (k, ref)
 
 
-def inspect(page, mode='', show_all=False, plain=False):
-    """Run dom.js in every visible frame. Returns a dict: info (top frame), actions, questions, hidden (count of
-    clickables left out), unreadable (frame urls), nested (frames read), errors, texts [(frame tag, text)], answers,
-    captchas. The contents of hidden or invisible-mode CAPTCHA frames are left out, since nothing in them is on screen.
+def inspect(page, mode='', level=''):
+    """Run dom.js in every visible frame (level: '', 'all', 'full' or 'plain', as dom.js reads it). Returns a dict:
+    info (top frame), actions, others (custom widgets, --full only), questions, hidden (count of clickables left out),
+    unreadable (frame urls), nested (frames read), errors, texts [(frame tag, text)], answers, captchas.
+    The contents of hidden or invisible-mode CAPTCHA frames are left out, since nothing in them is on screen.
     Every element has `frame` (the text tag for iframes) and its ref already carries the frame prefix."""
     top_h = page.evaluate('innerHeight')
-    out = {'info': None, 'actions': [], 'questions': [], 'hidden': 0, 'unreadable': [], 'nested': 0, 'errors': [],
+    out = {'info': None, 'actions': [], 'others': [], 'questions': [], 'hidden': 0, 'unreadable': [], 'nested': 0, 'errors': [],
            'texts': [], 'answers': [], 'captchas': []}
     for k, fr in enumerate(page.frames):
         state, box = captcha_state(fr)
@@ -159,7 +162,7 @@ def inspect(page, mode='', show_all=False, plain=False):
         if off is None:
             continue
         try:
-            r = fr.evaluate(JS, off + [top_h, mode, 'plain' if plain else 'all' if show_all else ''])
+            r = fr.evaluate(JS, off + [top_h, mode, level])
         except Exception:
             if fr.url and not fr.url.startswith('about:'):
                 out['unreadable'].append(fr.url[:160])
@@ -171,10 +174,11 @@ def inspect(page, mode='', show_all=False, plain=False):
         else:
             out['info'] = r
         out['hidden'] += r.get('hidden') or 0
-        for b in r['buttons']:
-            b['ref'] = ref_in(k, b['ref'])
-            b['frame'] = tag
-            out['actions'].append(b)
+        for key, items in (('actions', r.get('buttons')), ('others', r.get('others'))):
+            for b in items or []:
+                b['ref'] = ref_in(k, b['ref'])
+                b['frame'] = tag
+                out[key].append(b)
         for q in r.get('questions') or []:
             q['ref'] = ref_in(k, q['ref'])
             for o in q['options']:
@@ -191,6 +195,7 @@ def inspect(page, mode='', show_all=False, plain=False):
         if (r.get('text') or '').strip():
             out['texts'].append((tag.strip() or '[top page]', r['text']))
     out['actions'] = out['actions'][:120]
+    out['others'] = out['others'][:150]
     out['questions'] = out['questions'][:120]
     out['errors'] = out['errors'][:30]
     out['unreadable'] = out['unreadable'][:10]
@@ -231,9 +236,14 @@ def as_json(r, with_values):
         questions.append(d)
     actions = [{'ref': b['ref'], 'text': b['text'], 'tag': b['tag'], 'disabled': b['disabled'],
                 'in_viewport': b['in_viewport']} for b in r['actions']]
+    others = [{'ref': o['ref'], 'text': o['text'], 'role': o['role'], 'state': o['state'], 'in_viewport': o['in_viewport'],
+               'x': o['x'], 'y': o['y']} for o in r['others']]
     captcha = [{'state': c['state'], 'vendor': c['vendor'], 'host': c['host']} for c in r['captchas']]
-    return {'url': info['url'], 'title': info['title'], 'questions': questions, 'actions': actions,
-            'errors': r['errors'], 'captcha': captcha}
+    res = {'url': info['url'], 'title': info['title'], 'questions': questions, 'actions': actions,
+           'errors': r['errors'], 'captcha': captcha}
+    if others:  # present only with --full
+        res['others'] = others
+    return res
 
 
 def run(sess, argv):
@@ -255,7 +265,8 @@ def run(sess, argv):
         return fail(str(e))
     with_values = '--answers' in argv
     plain = as_text and '--refs' not in argv
-    r = inspect(page, 'answers' if with_values else '', '--all' in argv, plain)
+    level = 'plain' if plain else 'full' if '--full' in argv else 'all' if '--all' in argv else ''
+    r = inspect(page, 'answers' if with_values else '', level)
     info = r['info']
     if info is None:
         return fail('could not read the page (still loading or crashed)')
@@ -317,6 +328,10 @@ def print_refs(r, with_values):
         print('  (none found)')
     if r['hidden']:
         print('  +%d other links/clickables hidden (--refs --all to list)' % r['hidden'])
+    if r['others']:
+        print('OTHER INTERACTIVE ELEMENTS (ref | text | role | state | in_viewport | x,y; custom widgets the lists above miss):')
+        for o in r['others']:
+            print('  %s | %s%s | %s | %s | %s | %d,%d' % (o['ref'], o['text'], o['frame'], o['role'], o['state'] or '-', o['in_viewport'], o['x'], o['y']))
 
 
 def print_rest(page, r, with_values, argv, info):

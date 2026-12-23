@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Self-test for agents.py with Pydantic AI's TestModel and FunctionModel: typed outputs, limits, timeouts, errors."""
 import asyncio
+import inspect
 import os
+import re
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # scripts/
 import config  # noqa: E402  (every scripts/ subfolder on sys.path, .env read)
@@ -10,6 +12,7 @@ try:
 except ImportError:
     print('SKIP pydantic-ai is not installed')
     sys.exit(0)
+import browser_tools  # noqa: E402
 from pydantic_ai.messages import ModelResponse, ToolCallPart  # noqa: E402
 from pydantic_ai.models.function import FunctionModel  # noqa: E402
 from pydantic_ai.models.test import TestModel  # noqa: E402
@@ -35,6 +38,10 @@ check('the applicant answers through its answer tool and never touches the page 
       and 'rule' not in names['applicant'] and not set(names['applicant']) & {'click', 'click_at', 'type_text', 'goto', 'set_answer'}, names['applicant'])
 check('only the navigator opens pages or types secrets', all(('goto' in v) == (r == 'navigator') and ('type_secret' in v) == (r == 'navigator') for r, v in names.items()))
 check('only the filler sets answers', all(('set_answer' in v) == (r == 'filler') for r, v in names.items()))
+fp = open(os.path.join(agents.PROMPTS, 'filler_prompt.md'), encoding='utf-8').read()
+named = {w for w in re.findall(r'`([a-z_]+)`', fp) if callable(getattr(browser_tools, w, None))}
+check('every tool the filler prompt names is in its toolset', named <= set(names['filler']), named - set(names['filler']))
+check('read_page takes full, and the filler prompt says when to use it', 'full' in inspect.signature(browser_tools.read_page).parameters and 'full=true' in fp)
 check('the screener and the tailor have only their typed resume tools', names['screener'] == ['graduation_date'] and 'edit_copy' in names['tailor']
       and 'click' not in names['tailor'])
 

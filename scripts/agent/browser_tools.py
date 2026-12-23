@@ -53,11 +53,14 @@ def act(ctx, *args, timeout=60):
 
 # ---- reading the page -------------------------------------------------------------------------------------------------
 
-def read_page(ctx: RunContext[tools.Run], all_clickables: bool = False) -> str:
+def read_page(ctx: RunContext[tools.Run], all_clickables: bool = False, full: bool = False) -> str:
     """Read the open page: URL, form questions (label, type, required, filled, a ref for each control), the buttons and
     links of the form area (all_clickables: every clickable on the page), error messages, CAPTCHA frames and dialogs.
+    full: also list every other element the page makes interactive (custom widgets), for when a field, option or
+    control is missing from the normal read.
     Refs (e12, f1:e3) name one element each; read the page again after it changes."""
-    return out(*browse(listing_of(ctx), 'cdp_dom', '--refs', *(['--all'] if all_clickables else []), timeout=90))
+    flags = ['--full'] if full else ['--all'] if all_clickables else []
+    return out(*browse(listing_of(ctx), 'cdp_dom', '--refs', *flags, timeout=90))
 
 
 def page_text(ctx: RunContext[tools.Run]) -> str:

@@ -113,6 +113,15 @@ WDFILE = """<!doctype html><title>WDFILE</title><body><main>
  <ul id=lst><li><span>Transcript upload</span> <button type=button>Remove</button></li></ul></div></div>
 </main><nav><input id=navq aria-label="Site search"></nav></body>"""
 
+# Custom widgets only --full lists: a role-less clickable div (with a nested span), a role=switch, a contenteditable box; not listed: a listbox button, two identical links, plain text.
+FULL = """<!doctype html><title>FULL</title><body>
+<div id=ca style="cursor:pointer" onclick="document.getElementById('out').innerText='CA-CLICKED'"><span id=cn>Pick me alpha</span></div>
+<div id=sw role=switch aria-checked=false>Email updates</div>
+<div id=ce contenteditable=true></div>
+<button id=dd aria-haspopup=listbox style="cursor:pointer">Pick a country</button>
+<a href="/dup" style="cursor:pointer">Same link</a> <a href="/dup" style="cursor:pointer">Same link</a>
+<div id=plain>Just some text</div><div id=out>-</div></body>"""
+
 T = Harness()
 import answers as A  # noqa: E402  (after Harness: it points the answers files at the test folder)
 A.set_current('https://jobright.ai/jobs/info/' + 'a' * 24, 'Test Co - Widget Intern')
@@ -311,7 +320,23 @@ try:
     dom = x.dom('--text')
     T.check('inspector prints validation messages and the text of a cross-origin iframe',
             'ERROR / VALIDATION MESSAGES SHOWN:\n  Resume is required [in iframe localhost]' in dom and 'PAGE TEXT [in iframe localhost]' in dom, dom[-900:])
-    T.check('browser still up and no tab closed by the tools', T.page_count() == T.before + 8)
+    fu = T.open(FULL)
+    norm = fu.dom('--refs')
+    T.check('normal --refs read has no OTHER INTERACTIVE section', 'OTHER INTERACTIVE' not in norm, norm)
+    full = fu.dom('--refs', '--full')
+    sect = full.split('OTHER INTERACTIVE ELEMENTS')[-1] if 'OTHER INTERACTIVE' in full else ''
+    rows = [l for l in sect.splitlines()[1:] if l.strip()]
+    T.check('--full lists the pointer div once (nested span not listed apart)', sum('alpha' in l for l in rows) == 1 and not any(l.split('|')[1].strip() == 'Pick me alpha' and 'span' in l for l in rows), sect)
+    T.check('--full lists the switch with its state and the contenteditable box', any('Email updates' in l and 'switch' in l and 'checked=false' in l for l in rows) and any('(no text)' in l for l in rows), sect)
+    T.check('--full leaves out a listbox dropdown button and duplicate links (listed once as clickables)',
+            'Pick a country' not in sect and 'Same link' not in sect and full.split('OTHER INTERACTIVE')[0].count('Same link | a |') == 1, full)
+    T.check('--full leaves plain text out', 'Just some text' not in sect, sect)
+    ca = next((l.split('|')[0].strip() for l in rows if 'alpha' in l), '')
+    T.check('--full rows carry refs', re.match(r'^e\d+$', ca) is not None and all(re.match(r'^e\d+ ', l.strip()) for l in rows), sect)
+    T.check('--json --full has others', len(json.loads(fu.dom('--json', '--refs', '--full')).get('others', [])) == 3, '')
+    rc, o = fu.act('click', '--ref', ca)
+    T.check('click --ref works on a listed custom element', rc == 0 and fu.js("document.getElementById('out').innerText") == 'CA-CLICKED', o)
+    T.check('browser still up and no tab closed by the tools', T.page_count() == T.before + 9)
 finally:
     srv.stop()
     T.finish()

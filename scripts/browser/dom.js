@@ -31,12 +31,20 @@
  const AREA = 'form,[role=dialog],[aria-modal=true],main,[role=main]';
  const CHROME = 'header,nav,[role=banner],[role=navigation]';   // site chrome: its controls are not questions
  const SEL = 'a,button,input[type=submit],input[type=button],[role=button],[role=link],[role=tab],[role=menuitem],oc-button,spl-button,[class*=button]';
- const buttons = [], questions = [], errors = [], seen = new Set(), choiceBtns = new Set();
+ const buttons = [], others = [], questions = [], errors = [], seen = new Set(), choiceBtns = new Set();
  let hidden = 0;   // clickables left out of the default list (see AREA)
  const withValues = off[3] === 'answers';   // cdp_dom.py --answers: also read what each field shows (never passwords)
- const showAll = off[4] === 'all' || off[4] === 'plain';   // cdp_dom.py --refs --all: list every link
+ const showAll = off[4] === 'all' || off[4] === 'plain' || off[4] === 'full';   // cdp_dom.py --refs --all: list every link
+ const full = off[4] === 'full';            // cdp_dom.py --refs --full: also list every other element the page makes interactive
  const plain = off[4] === 'plain';          // plain cdp_dom.py (no --refs): the unfiltered list, question controls included
+ const INTERACTIVE_ROLE = /^(option|switch|slider|spinbutton|listbox|textbox|searchbox|checkbox|radio|menuitem|menuitemradio|menuitemcheckbox|treeitem|gridcell|combobox|tab|button|link)$/;
  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+ const OTHERS_MAX = 150;
+ // where an element is: in the viewport, its centre in top-page coordinates, and how far to scroll to centre it
+ const place = e => {
+   const r = e.getBoundingClientRect(), top = r.top + off[1], left = r.left + off[0], cy = top + r.height / 2;
+   return {in_viewport: top + r.height > 0 && top < topH, x: Math.round(left + r.width / 2), y: Math.round(cy), scroll_needed_px: Math.round(cy - mid)};
+ };
  // Stable refs: every listed element gets data-agent-ref="eN" and keeps it on later inspections (ref.js).
  const refOf = __REF_OF__;
  const questionOf = (e, shown) => {   // the question a control answers: its <label>, else the text around it (Workday puts it in plain divs)
@@ -192,17 +200,37 @@
      // links with the same text and target are listed once; buttons are kept per position (five YES/NO rows are five rows)
      const rr = e.getBoundingClientRect();
      const k = t + '|' + href + '|' + e.tagName + (href ? '' : '|' + Math.round(rr.left) + ',' + Math.round(rr.top));
-     if (seen.has(k)) continue;
+     if (seen.has(k)) { seen.add(e); continue; }
      seen.add(e); seen.add(k);
      const role = e.getAttribute('role') || '';
      const linkLike = (e.tagName === 'A' || role === 'link') && role !== 'button' && !/button|btn/i.test(e.className || '');
      if (!showAll && isTop && linkLike && !(e.closest && e.closest(AREA))) { hidden++; continue; }
-     const r = e.getBoundingClientRect();
-     const top = r.top + off[1], left = r.left + off[0];
-     buttons.push({ref: refOf(e), text: t, tag: e.tagName.toLowerCase(), href: href,
-       in_viewport: top + r.height > 0 && top < topH, disabled: !!e.disabled,
-       x: Math.round(left + r.width / 2), y: Math.round(top + r.height / 2),
-       scroll_needed_px: Math.round(top + r.height / 2 - mid)});
+     buttons.push(Object.assign({ref: refOf(e), text: t, tag: e.tagName.toLowerCase(), href: href, disabled: !!e.disabled}, place(e)));
+   }
+   // OTHERS (--full): custom widgets the lists above miss, found from how the page marks them interactive (role, tabindex, onclick, pointer cursor), never from words.
+   if (full) {
+     const cursors = new Map();
+     const isPtr = e => { if (!e) return false; if (!cursors.has(e)) cursors.set(e, getComputedStyle(e).cursor === 'pointer'); return cursors.get(e); };
+     const listedAnc = e => { for (let a = e.parentElement; a; a = a.parentElement) if (seen.has(a)) return true; return false; };
+     for (const e of D.querySelectorAll('*')) {
+       if (others.length >= OTHERS_MAX) break;
+       if (/^(html|body|head|script|style|input|select|textarea|option|optgroup)$/i.test(e.tagName) || seen.has(e) || choiceBtns.has(e) || e.matches('button[aria-haspopup=listbox]')) continue;
+       const role = (e.getAttribute('role') || '').toLowerCase(), ti = e.getAttribute('tabindex'), ce = e.getAttribute('contenteditable');
+       const ownRole = INTERACTIVE_ROLE.test(role), editable = ce === '' || ce === 'true';
+       const own = ownRole || (ti !== null && +ti >= 0) || editable;
+       const lbl = e.tagName === 'LABEL' && !e.control;   // labels of a native control are already listed with their question
+       const sig = lbl || e.tagName === 'SUMMARY' || e.hasAttribute('onclick');
+       const ptr = !own && !sig && isPtr(e) && !isPtr(e.parentElement);   // pointer here and not inherited from the parent
+       if (!own && !sig && !ptr) continue;
+       if (!shownCtrl(e)) continue;
+       if (!ownRole && listedAnc(e)) continue;   // inside an element already listed
+       const t = clean(e.innerText || e.getAttribute('aria-label') || e.title || e.getAttribute('placeholder')).slice(0, 80);
+       if (!t && !role && !editable) continue;
+       const st = ['aria-checked', 'aria-selected', 'aria-pressed', 'aria-expanded', 'aria-valuenow', 'aria-disabled']
+         .filter(k => e.hasAttribute(k)).map(k => k.slice(5) + '=' + e.getAttribute(k)).join(' ');
+       seen.add(e);
+       others.push(Object.assign({ref: refOf(e), text: t || '(no text)', role: role || e.tagName.toLowerCase(), state: st}, place(e)));
+     }
    }
    for (const e of D.querySelectorAll('[role=alert],[aria-live=assertive],[class*=error],[class*=Error],[class*=invalid-feedback],[data-automation-id*=error],[id*=error]')) {
      if (e.tagName === 'INPUT' || e.tagName === 'FORM' || !vis(e)) continue;
@@ -218,5 +246,5 @@
    text: document.body ? document.body.innerText : '',
    scrollY: Math.round(scrollY), page_height: document.documentElement.scrollHeight, viewport_height: innerHeight,
    at_bottom: scrollY + innerHeight >= document.documentElement.scrollHeight - 2,
-   ready: document.readyState, buttons: buttons.slice(0, 80)};
+   ready: document.readyState, buttons: buttons.slice(0, 80), others: others};
 }
