@@ -200,6 +200,15 @@ if HAVE_AI:
     check('a crash is recorded FAILED with debug evidence', st == 'FAILED' and w and '--debug-dir' in w[0] and any(c[0] == 'diagnose.py' for c in calls), (st, calls))
 
     calls.clear()
+    has['v'] = 'FAILED attempts=1 at 2026-12-19'  # an earlier try of the listing failed too
+    pipeline.set_state('https://jobs.test/j/3', 'queued')
+    failed = TestModel(call_tools=[], custom_output_args={'status': 'FAILED', 'reason': 'sign-in rejected', 'cause': 'site'})
+    st, err = pipeline.apply_listing(pipeline.get('https://jobs.test/j/3'), failed)
+    w = [c for c in calls if c[0] == 'record.py' and c[1] == 'write']
+    check('a requeued listing that fails again is recorded again (an earlier record with the same status does not stop it)',
+          st == 'FAILED' and w and w[0][2] == 'FAILED' and 'sign-in rejected' in w[0], (st, w))
+
+    calls.clear()
     has['v'] = 'none'
     pipeline.set_state('https://jobs.test/j/4', 'queued')
     from pydantic_ai.exceptions import ModelHTTPError

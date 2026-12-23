@@ -410,8 +410,8 @@ def post_steps(row, res, run_log):
     else:
         status = out.status
         folder = diagnose(row['company'], out.reason) if status in ('FAILED', 'UNCONFIRMED') else ''
-        if record_has(uk) != status:
-            write_record(row, status, out.reason[:300], run_log, out.step, folder, out.detail or out.reason, out.fields_fixed, out.apply_page_url)
+        # always: the agent writes no final record itself, and an earlier try of the same listing may have the same status
+        write_record(row, status, out.reason[:300], run_log, out.step, folder, out.detail or out.reason, out.fields_fixed, out.apply_page_url)
         if status == 'APPLIED' and is_jobright(row['url']):
             run_script('cdp_act.py', 'jobright-applied', timeout=120)
         if status == 'APPLIED' and not _in_applied(uk):
