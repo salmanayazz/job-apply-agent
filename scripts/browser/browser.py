@@ -620,15 +620,30 @@ class Unavailable(Exception):
     pass
 
 
+def _answers(sock_path):
+    """True when a daemon accepts connections on the socket. The file exists from bind(), a moment before listen()."""
+    c = socket.socket(socket.AF_UNIX)
+    c.settimeout(2)
+    try:
+        c.connect(sock_path)
+        return True
+    except OSError:
+        return False
+    finally:
+        c.close()
+
+
 def _start_daemon():
+    """Start a daemon (unless one already answers) and wait until it accepts connections."""
     sock_path, pid_path, log_path = _paths()
     os.makedirs(RUN_DIR, mode=0o700, exist_ok=True)
-    log = open(log_path, 'a')
-    subprocess.Popen([sys.executable, config.script('browser.py'), 'serve'], stdin=subprocess.DEVNULL,
-                     stdout=log, stderr=log, start_new_session=True, cwd=HERE)
+    if not _answers(sock_path):
+        log = open(log_path, 'a')
+        subprocess.Popen([sys.executable, config.script('browser.py'), 'serve'], stdin=subprocess.DEVNULL,
+                         stdout=log, stderr=log, start_new_session=True, cwd=HERE)
     end = time.time() + 20
     while time.time() < end:
-        if os.path.exists(sock_path):
+        if _answers(sock_path):
             return
         time.sleep(0.1)
     raise Unavailable('daemon did not start; see %s' % log_path)

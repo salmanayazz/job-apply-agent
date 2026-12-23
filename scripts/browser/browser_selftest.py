@@ -111,9 +111,21 @@ try:
     p = subprocess.run([sys.executable, config.script('browser.py'), 'status'], capture_output=True, text=True, env=T.env)
     T.check('browser.py status reports the daemon and Firefox', 'Firefox running' in p.stdout, p.stdout)
 
+    # a socket file that exists but does not accept connections yet (bound, not listening) is not a daemon
+    import socket
+    import tempfile
+    import browser
+    sp = os.path.join(tempfile.mkdtemp(prefix='sock_'), 's.sock')
+    s = socket.socket(socket.AF_UNIX)
+    s.bind(sp)
+    before = browser._answers(sp)
+    s.listen(1)
+    T.check('a daemon counts as up only once it accepts connections, not when its socket file appears',
+            os.path.exists(sp) and before is False and browser._answers(sp) is True, before)
+    s.close()
+
     # a daemon over its memory limit restarts itself once idle (same pid, same socket) and the next command says so
     if T.own:
-        import browser
         browser.stop_daemon()
         env = dict(T.env, JOB_APPS_DAEMON_MAX_RSS_MB='1', JOB_APPS_DAEMON_IDLE_S='2')  # idle 2 s, no restart for 10 s
 
