@@ -87,7 +87,8 @@ class Listing:
     submit_ok: bool = False          # the applicant approved Submit (the navigator may press it)
     pending: bool = False            # the PENDING record is written
     requests: int = 0                # model requests of the helpers so far
-    counts: collections.Counter = dataclasses.field(default_factory=collections.Counter)  # capped calls: navigate, filler-N, validate
+    counts: collections.Counter = dataclasses.field(default_factory=collections.Counter)  # capped calls: navigate, navigate-failed, filler-N, validate
+    last_failure: str = ''      # the navigator's last error (navigate refuses after the same one twice in a row)
 
 
 @dataclasses.dataclass

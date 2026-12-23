@@ -192,12 +192,16 @@ def history_kwargs(role):
 
 
 def build_agent(role, model=None, settings=None, variant=''):
-    """The agent for a role. model/settings default to the role's configured model (variant 'retry': the retry model)."""
-    from pydantic_ai import Agent
+    """The agent for a role. model/settings default to the role's configured model (variant 'retry': the retry model).
+    Strict tool mode is off for every tool and output: OpenAI-style endpoints turn it on by themselves, and a provider
+    that compiles all strict schemas into one grammar (Anthropic behind a compatible gateway) rejects a role with many
+    tools as too large. The arguments are still checked against the schema here, and a bad call is retried."""
+    from pydantic_ai import Agent, Tool, ToolOutput
     if model is None:
         model, settings = llm.model_for(role, variant)
-    return Agent(model, instructions=prompt_text(role), output_type=OUTPUTS[role], tools=tools_for(role),
-                 deps_type=tools.Run, model_settings=settings or None, retries=2, **history_kwargs(role))
+    return Agent(model, instructions=prompt_text(role), output_type=ToolOutput(OUTPUTS[role], strict=False),
+                 tools=[Tool(f, strict=False) for f in tools_for(role)], deps_type=tools.Run,
+                 model_settings=settings or None, retries=2, **history_kwargs(role))
 
 
 def listing_task(row, extra=''):

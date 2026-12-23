@@ -31,6 +31,7 @@ from pydantic import BaseModel, Field  # noqa: E402
 from pydantic_ai import BinaryContent, RunContext  # noqa: E402
 
 MAX_NAVIGATE = 30        # navigator calls per listing
+MAX_SAME_FAILURES = 2    # navigator calls in a row failing with the same error before navigate refuses
 MAX_FILLERS = 3          # filler runs per form page
 
 
@@ -69,13 +70,20 @@ async def navigate(ctx: RunContext[tools.Run], goal: str) -> str:
     L = listing_of(ctx)
     if L.counts['navigate'] >= MAX_NAVIGATE:
         return 'refused: the navigator ran %d times for this listing' % MAX_NAVIGATE
+    if L.counts['navigate-failed'] >= MAX_SAME_FAILURES:
+        return ('refused: the navigator failed %d times in a row with the same error (%s); trying again will not help: '
+                'end the listing FAILED with that error' % (L.counts['navigate-failed'], L.last_failure))
     L.counts['navigate'] += 1
     first = 'navigator' not in L.sessions
     msg = ((navigator_brief(L) + '\n\n') if first else '') + 'GOAL: %s\n%s' % (goal, clock_line(L))
     try:
         o = await _helper(L, 'navigator', msg, 'navigator')
     except Exception as e:
+        err = _agents().describe(e)[:200]
+        L.counts['navigate-failed'] = L.counts['navigate-failed'] + 1 if err == L.last_failure else 1
+        L.last_failure = err
         return _fail('navigate', e)
+    L.counts['navigate-failed'], L.last_failure = 0, ''
     return '%s\n%s' % (json.dumps(o.model_dump(), ensure_ascii=False), clock_line(L))
 
 

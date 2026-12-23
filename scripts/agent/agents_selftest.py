@@ -114,6 +114,12 @@ o = helper_output('scout', {'required': [{'id': 'e1', 'required': 'yes'}], 'new_
 check('scout typed output', getattr(o, 'required', [None])[0].id == 'e1' and o.new_questions[0].required == 'unknown' and o.last_page == 'unknown', o)
 o = helper_output('filler', {'status': 'stopped', 'reason': 'signed out', 'skipped': [{'id': 'e2', 'why': 'no option'}]})
 check('filler typed output', getattr(o, 'status', '') == 'stopped' and o.skipped[0].id == 'e2', o)
+_m = TestModel(call_tools=[], custom_output_args={'state': 'done'})
+agents.build_agent('navigator', model=_m).run_sync(task, deps=agents.tools.Run(agents.tools.Listing(), 'navigator'))
+_p = _m.last_model_request_parameters
+check('strict tool mode is off for every tool and the output (a gateway compiles strict schemas into one grammar)',
+      len(_p.function_tools) > 20 and all(t.strict is False for t in _p.function_tools) and all(t.strict is False for t in _p.output_tools),
+      [(t.name, t.strict) for t in _p.function_tools + _p.output_tools if t.strict is not False])
 check('every role has limits', set(agents.LIMITS) == set(agents.ROLES)
       and all(agents.LIMITS[h][1] < agents.LIMITS['applicant'][1] for h in agents.HELPERS))
 check('the applicant keeps the Settings context budget; a role without tools gets no history processor',

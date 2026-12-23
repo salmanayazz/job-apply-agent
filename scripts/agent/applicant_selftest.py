@@ -224,6 +224,11 @@ r, got = run([('choose_resume', {}), ('fill_page', {}), ('answer', {'answers': A
              helpers=dict(HELPERS, scout=FunctionModel(boom), filler=FunctionModel(boom)))
 check('a failing scout is noted and the code\'s questions are used; a failing filler is reported', r.ok and 'scout FAILED: RuntimeError: endpoint down' in got[1]
       and '"id": "e2"' in got[1] and 'filler FAILED: RuntimeError: endpoint down' in got[2], (got[1][:300], got[2]))
+r, got = run([('navigate', {'goal': 'open it'})] * 3, page=FakePage(), helpers=dict(HELPERS, navigator=FunctionModel(boom)),
+             final={'status': 'FAILED', 'reason': 'navigator down'})
+check('after the same navigator error twice in a row, navigate refuses instead of trying again',
+      got[0].startswith('navigate FAILED') and got[1].startswith('navigate FAILED') and got[2].startswith('refused: the navigator failed 2 times')
+      and 'endpoint down' in got[2], got)
 L = agents.tools.Listing(deadline=1)
 import asyncio  # noqa: E402
 try:
